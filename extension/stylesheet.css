@@ -1,0 +1,129 @@
+.aishot-ai-toggle {
+  transition-duration: 150ms;
+}
+
+.aishot-ai-toggle:checked {
+  background-color: #3584e4;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+.aishot-dimmed {
+  opacity: 0.48;
+}
+
+.screenshot-ui-capture-button.aishot-capture-active .screenshot-ui-capture-button-circle {
+  background-color: #3584e4;
+  box-shadow: 0 0 10px rgba(53, 132, 228, 0.55);
+}
+
+.aishot-bar {
+  spacing: 6px;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.aishot-pill-button {
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 5px 11px;
+  color: #f6f5f4;
+  font-size: 11.5px;
+  font-weight: 600;
+  spacing: 5px;
+}
+
+.aishot-pill-button:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.aishot-pill-button:checked {
+  background-color: rgba(53, 132, 228, 0.35);
+  border-color: rgba(98, 160, 234, 0.7);
+}
+
+.aishot-icon-button {
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 6px;
+  color: #f6f5f4;
+}
+
+.aishot-icon-button:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.aishot-icon-button:checked {
+  background-color: rgba(246, 211, 45, 0.25);
+  border-color: rgba(246, 211, 45, 0.65);
+  color: #f9f06b;
+}
+
+.aishot-hint-label {
+  font-size: 11px;
+  color: #99c1f1;
+  padding-top: 4px;
+}
+
+.aishot-popup-menu {
+  background-color: rgba(34, 34, 38, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 8px;
+  spacing: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+.aishot-popup-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.65);
+  padding: 2px 6px;
+}
+
+.aishot-popup-search {
+  background-color: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 5px 10px;
+  color: #ffffff;
+  font-size: 12px;
+}
+
+.aishot-popup-item {
+  border-radius: 10px;
+  padding: 7px 10px;
+  color: #f6f5f4;
+  text-align: left;
+}
+
+.aishot-popup-item:hover {
+  background-color: rgba(255, 255, 255, 0.11);
+}
+
+.aishot-popup-item.selected {
+  background-color: rgba(53, 132, 228, 0.34);
+}
+
+.aishot-popup-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.aishot-popup-item-sub {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.aishot-status-dot-on {
+  color: #57e389;
+  font-size: 11px;
+}
+
+.aishot-status-dot-off {
+  color: #f8e45c;
+  font-size: 11px;
+}

@@ -1,0 +1,14 @@
+{
+  "uuid": "aishot@local",
+  "name": "AIShot",
+  "description": "Integrate OpenCode, Antigravity, Claude, Codex, and OpenAI-compatible LLMs into GNOME's built-in Screenshot UI for instant on-screen Q&A.",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.aishot",
+  "version": 1
+}

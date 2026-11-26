@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.aishot" path="/org/gnome/shell/extensions/aishot/">
+    <key name="active-provider" type="s">
+      <default>'opencode'</default>
+      <summary>Active LLM provider ID</summary>
+    </key>
+    <key name="auto-send-on-release" type="b">
+      <default>true</default>
+      <summary>Immediately trigger AI capture on mouse/touchpad release in AI Shot mode</summary>
+    </key>
+    <key name="double-press-ms" type="i">
+      <default>500</default>
+      <range min="200" max="1000"/>
+      <summary>Double-press PrtScr window in milliseconds</summary>
+    </key>
+    <key name="pin-output-window" type="b">
+      <default>true</default>
+      <summary>Keep floating AI output window above other windows</summary>
+    </key>
+    <key name="direct-ai-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;a']</default>
+      <summary>Direct shortcut to open Screenshot UI in AI Shot mode</summary>
+    </key>
+    <key name="history-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;h']</default>
+      <summary>Shortcut to open AIShot History</summary>
+    </key>
+  </schema>
+</schemalist>
