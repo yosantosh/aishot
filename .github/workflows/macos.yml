@@ -1,0 +1,83 @@
+# macOS minutes cost 10x on private repos, so this runs only on main and on demand
+# (`.\scripts\cs-build.cmd -Action ci-mac`).
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      universal:
+        description: "Also build x86_64 and merge into a universal binary (doubles build time)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: macOS (test + release build)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - name: Release build (arm64)
+        run: cargo build --release --workspace --target aarch64-apple-darwin
+      - name: Release build (x86_64)
+        if: ${{ inputs.universal }}
+        run: cargo build --release --workspace --target x86_64-apple-darwin
+      - name: Package (unsigned, signing comes in Phase 20)
+        run: |
+          set -euo pipefail
+          out=dist/macos
+          mkdir -p "$out"
+          for bin in aishot-desktop aishot; do
+            arm="target/aarch64-apple-darwin/release/$bin"
+            x64="target/x86_64-apple-darwin/release/$bin"
+            if [ -f "$x64" ]; then lipo -create "$arm" "$x64" -output "$out/$bin"; else cp "$arm" "$out/$bin"; fi
+          done
+          app="$out/AIShot.app"
+          mkdir -p "$app/Contents/MacOS"
+          cp "$out/aishot-desktop" "$app/Contents/MacOS/AIShot"
+          cp "$out/aishot" "$app/Contents/MacOS/aishot"
+          cat > "$app/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>AIShot</string>
+            <key>CFBundleIdentifier</key><string>com.aishot.desktop</string>
+            <key>CFBundleExecutable</key><string>AIShot</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>LSUIElement</key><true/>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          hdiutil create -volname AIShot -srcfolder "$app" -ov -format UDZO "$out/AIShot.dmg"
+          (cd "$out" && shasum -a 256 aishot-desktop aishot AIShot.dmg > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aishot-macos
+          path: |
+            dist/macos/AIShot.dmg
+            dist/macos/aishot-desktop
+            dist/macos/aishot
+            dist/macos/SHA256SUMS
+          retention-days: 14

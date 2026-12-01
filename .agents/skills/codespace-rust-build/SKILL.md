@@ -30,7 +30,27 @@ Always invoke [scripts/cs-build.cmd](../../../scripts/cs-build.cmd) (which wraps
 
 # 5. Build Linux release binary inside Codespace
 .\scripts\cs-build.cmd -Action linux-release
+
+# 6. Dependency audit (advisories, licenses, sources) with cargo-deny (prebuilt binary, deny.toml)
+.\scripts\cs-build.cmd -Action audit
+
+# 7. macOS: trigger the GitHub Actions macOS workflow on a pushed branch, wait, download to dist\macos\
+.\scripts\cs-build.cmd -Action ci-mac -Ref <branch>
 ```
+
+## Speed and disk rules
+
+- Run long actions (`test`, `win-release`, `ci-mac`) as **background** commands and report each one when it finishes. Do not chain several actions in one blocking call.
+- The first build after the cache is cleared recompiles about 930 crates (10 to 20 min on the 4-core Codespace). Normal incremental runs take 1 to 3 min.
+- The Codespace disk is 32 GB. The script deletes `target/debug` automatically when less than 3 GB is free. Dependencies build without debug info (`[profile.dev.package."*"] debug = false` in `Cargo.toml`) to keep `target/debug` small.
+- The toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically on first use.
+- `gh` calls retry automatically on transient network errors (`unexpected EOF`).
+
+## CI (GitHub Actions)
+
+- `.github/workflows/ci.yml`: Linux fmt + clippy + test, Windows test (runs `#[cfg(windows)]` tests the Codespace cannot run), cargo-deny. Runs on pushes to `main` and `phase-*` branches and on PRs.
+- `.github/workflows/macos.yml`: macOS test + release build + unsigned `AIShot.dmg` artifact. Runs on `main` and on demand only, because macOS minutes cost 10x on private repos.
+- Pushing needs the `yosantosh` account (`gh auth switch -u yosantosh`); `cs-build` switches back to the Codespace account automatically.
 
 Pass `-Package <crate-name>` (for example `-Package aishot-desktop`) to target a single crate when iterating fast.
 
@@ -49,4 +69,4 @@ Pass `-Package <crate-name>` (for example `-Package aishot-desktop`) to target a
   gh codespace ssh -c stunning-space-winner-7v5r5xwr9q75fr5v7 -- 'source "$HOME/.cargo/env" && cd /workspaces/aishot && cargo test -p aishot-core'
   ```
 - Remember to switch `gh` back (`gh auth switch -u yosantosh`) if doing repo operations that require `yosantosh`, though `cs-build.cmd` will automatically switch back to `Tufankadevta-v2` next time you build.
-- Windows GPUI Shader Patch: `Cargo.toml` patches `gpui-pre-windows v0.3.15` via `patches/gpui-pre-windows` (`src/precompiled_shaders_bytes.rs`) so release builds cross-compiled from Linux in Codespaces do not require `fxc.exe`.
+- Windows GPUI Shader Patch: `Cargo.toml` patches `gpui-pre-windows v0.3.15` via `patches/gpui-pre-windows` (`src/precompiled_shaders_bytes.rs`) so release builds cross-compiled from Linux in Codespaces do not require `fxc.exe`. Details and the upgrade procedure are in `patches/README.md`.

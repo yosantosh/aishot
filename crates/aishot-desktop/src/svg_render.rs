@@ -30,7 +30,7 @@ pub fn rgba_to_render_image(
     height: u32,
     mut rgba: Vec<u8>,
 ) -> Option<Arc<RenderImage>> {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2); // RGBA -> BGRA expected by GPUI RenderImage
     }
     let buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(width, height, rgba)?;
@@ -70,7 +70,7 @@ pub fn svg_to_render_image(svg: &str, target_width: u32) -> Option<Arc<RenderIma
 
     // tiny-skia outputs premultiplied RGBA; un-premultiply so image::Frame/GPUI composites cleanly.
     let mut rgba = pixmap.take();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             let af = a as f32 / 255.0;

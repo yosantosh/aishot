@@ -4,6 +4,8 @@ description = "Command-line front end to the AIShot core (provider status, insta
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+publish = false
 
 [[bin]]
 name = "aishot"

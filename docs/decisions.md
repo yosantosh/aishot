@@ -1,0 +1,37 @@
+# Decision log
+
+Short records of decisions. Newest last. Format: date, decision, reason, consequences.
+
+## D1 (2026-12-02) LLM emits visual markup, not GPUI code
+- **Reason**: GPUI is compiled Rust; runtime code cannot be compiled in 100 ms, and running model code is unsafe.
+- **Consequence**: fixed tag whitelist parsed by `aishot-visual`, rendered by prebuilt components.
+
+## D2 (2026-12-02) Context extraction in layers
+- L1 accessibility tree, L2 active file + parsers, L3 screenshot images. Browser and mail readers are optional enrichers.
+- **Reason**: no single OS API covers every app; this covers unknown apps without per-app code.
+
+## D3 (2026-12-02) No OCR
+- Founder decision. Screenshots go to vision models as images.
+
+## D4 (2026-12-02) Windows and macOS in release 1
+- Founder decision. macOS built and tested on GitHub Actions `macos-latest`; manual tests need a Mac.
+
+## D5 (2026-12-02) History stores screenshots
+- Founder decision. Compressed images + thumbnails, background write, storage cap.
+
+## D6 (2026-12-02) Context budget favors speed
+- Founder decision. Default Fast profile (about 2.5k to 4k tokens), optional Accurate profile (about 8k).
+
+## D7 (2026-12-02) Providers for release 1
+- OpenCode, Codex, Claude Code, Antigravity `agy`, Grok Build, Ollama (local), custom OpenAI-compatible API. Synced/Install states with one-click install and sign-in.
+- CLI agents run with tools disabled or read-only and never with skip-permissions flags.
+
+## D9 (2026-12-02) Build pipeline and CI (Phase 2)
+- Toolchain pinned to Rust 1.100.1 (`rust-toolchain.toml`); MSRV 1.89 (required by `zip` 9 and `rusqlite` 0.43).
+- `cargo-deny` gates advisories, licenses, and sources (`deny.toml`). Workspace crates are `publish = false`.
+- CI: Linux fmt/clippy/test, Windows test, cargo-deny on `main`, `phase-*`, and PRs. macOS only on `main` and on demand (10x minutes on private repos).
+- Security upgrades found by the first audit: `zip` 2.6 to 9.9 (path/symlink and AES advisories), `quick-xml` 0.36 to 0.42 (DoS advisories), `rusqlite` 0.32 to 0.43 (bundled SQLite CVE). `doc_context.rs` ported to the new quick-xml API, with a test for entity and character references.
+- Dependencies build without debug info in dev to keep the Codespace disk (32 GB) usable.
+
+## D8 (2026-12-02) Rebuild on top of audited code
+- Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.

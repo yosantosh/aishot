@@ -13,7 +13,8 @@ use std::io::Read;
 use std::path::Path;
 
 use once_cell::sync::Lazy;
-use quick_xml::events::Event;
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, Event};
 use quick_xml::Reader;
 use regex::Regex;
 
@@ -175,14 +176,25 @@ fn zip_names(path: &Path) -> Vec<String> {
     let Ok(z) = zip::ZipArchive::new(f) else {
         return vec![];
     };
-    z.file_names().map(str::to_string).collect()
+    z.file_names()
+        .filter_map(|n| n.ok().map(|n| n.into_owned()))
+        .collect()
 }
 
-fn local(name: &[u8]) -> &[u8] {
+fn local(name: &str) -> &[u8] {
+    let name = name.as_bytes();
     match name.iter().rposition(|&b| b == b':') {
         Some(i) => &name[i + 1..],
         None => name,
     }
+}
+
+/// Text of an entity or character reference (`&amp;`, `&#233;`), which quick-xml reports separately.
+fn ref_text(r: &BytesRef<'_>) -> Option<String> {
+    if r.is_char_ref() {
+        return r.resolve_char_ref().ok().flatten().map(String::from);
+    }
+    resolve_predefined_entity(&r.xml10_content()).map(str::to_string)
 }
 
 /// Paragraph texts of an OOXML/ODF document: text of <t> inside each <p>, with optional style.
@@ -211,13 +223,16 @@ fn xml_paragraphs(xml: &str, para: &[u8], text_tag: &[u8]) -> Vec<(String, Strin
                 if local(e.name().as_ref()) == b"pStyle" {
                     for a in e.attributes().flatten() {
                         if local(a.key.as_ref()) == b"val" {
-                            style = String::from_utf8_lossy(&a.value).into_owned();
+                            style = a.value.into_owned();
                         }
                     }
                 }
             }
             Ok(Event::Text(t)) if in_t || (in_p > 0 && text_tag.is_empty()) => {
-                if let Ok(s) = t.unescape() {
+                cur.push_str(&t.xml10_content());
+            }
+            Ok(Event::GeneralRef(r)) if in_t || (in_p > 0 && text_tag.is_empty()) => {
+                if let Some(s) = ref_text(&r) {
                     cur.push_str(&s);
                 }
             }
@@ -335,6 +350,7 @@ fn xlsx(path: &Path) -> Option<DocUnits> {
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut row: HashMap<usize, String> = HashMap::new();
         let (mut col, mut typ, mut in_v) = (None, String::new(), false);
+        let mut cell = String::new();
         loop {
             match r.read_event() {
                 Ok(Event::Start(e)) => match local(e.name().as_ref()) {
@@ -344,32 +360,39 @@ fn xlsx(path: &Path) -> Option<DocUnits> {
                         typ.clear();
                         for a in e.attributes().flatten() {
                             match local(a.key.as_ref()) {
-                                b"r" => col = col_index(&String::from_utf8_lossy(&a.value)),
-                                b"t" => typ = String::from_utf8_lossy(&a.value).into_owned(),
+                                b"r" => col = col_index(&a.value),
+                                b"t" => typ = a.value.into_owned(),
                                 _ => {}
                             }
                         }
                     }
-                    b"v" | b"t" => in_v = true,
+                    b"v" | b"t" => {
+                        in_v = true;
+                        cell.clear();
+                    }
                     _ => {}
                 },
-                Ok(Event::Text(t)) if in_v => {
-                    if let (Some(c), Ok(v)) = (col, t.unescape()) {
-                        if c < MAX_COLS {
+                Ok(Event::Text(t)) if in_v => cell.push_str(&t.xml10_content()),
+                Ok(Event::GeneralRef(r)) if in_v => {
+                    if let Some(s) = ref_text(&r) {
+                        cell.push_str(&s);
+                    }
+                }
+                Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                    b"v" | b"t" => {
+                        in_v = false;
+                        if let Some(c) = col.filter(|&c| c < MAX_COLS) {
                             let v = if typ == "s" {
-                                v.parse::<usize>()
+                                cell.parse::<usize>()
                                     .ok()
                                     .and_then(|i| shared.get(i).cloned())
-                                    .unwrap_or(v.into_owned())
+                                    .unwrap_or_else(|| cell.clone())
                             } else {
-                                v.into_owned()
+                                cell.clone()
                             };
                             row.insert(c, v);
                         }
                     }
-                }
-                Ok(Event::End(e)) => match local(e.name().as_ref()) {
-                    b"v" | b"t" => in_v = false,
                     b"row" => {
                         if let Some(&w) = row.keys().max() {
                             rows.push(
@@ -1013,6 +1036,14 @@ mod tests {
         doc.norm = doc.units.iter().map(|u| norm(u)).collect();
         let i = locate_visible(&doc, "Gauss derived the normal distribution from the arithmetic mean using least squares reasoning", Some(2));
         assert_eq!(i, Some(16));
+    }
+
+    #[test]
+    fn xml_entities_and_char_refs_kept() {
+        let xml = "<w:body><w:p><w:r><w:t>R&amp;D caf&#233; &lt;x&gt;</w:t></w:r></w:p></w:body>";
+        let paras = xml_paragraphs(xml, b"p", b"t");
+        assert_eq!(paras.len(), 1);
+        assert_eq!(paras[0].0, "R&D café <x>");
     }
 
     #[test]
