@@ -29,7 +29,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install toolchain (from rust-toolchain.toml)
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -72,7 +72,7 @@ jobs:
           PLIST
           hdiutil create -volname AIShot -srcfolder "$app" -ov -format UDZO "$out/AIShot.dmg"
           (cd "$out" && shasum -a 256 aishot-desktop aishot AIShot.dmg > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aishot-macos
           path: |
