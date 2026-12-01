@@ -257,7 +257,8 @@ mod tests {
 
     #[test]
     fn builds_source_context_from_loaded_doc() {
-        let d = tempfile::tempdir().unwrap();
+        // The system temp dir is in IGNORE_PARTS on Windows, so use a dir under the crate.
+        let d = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let p = d.path().join("notes.txt");
         std::fs::write(
             &p,
@@ -274,5 +275,14 @@ mod tests {
         let ctx = build_doc_source_context(&p, &doc, &win, "quantum states", "").unwrap();
         assert_eq!(ctx.file_name, "notes.txt");
         assert!(ctx.text.contains("Schrodinger wave equation"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ignores_files_in_windows_temp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("notes.txt");
+        std::fs::write(&p, "secret scratch data").unwrap();
+        assert!(!is_readable_user_file(&p));
     }
 }
