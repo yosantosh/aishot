@@ -1,0 +1,11 @@
+name = "shotai-landing"
+compatibility_date = "2026-11-26"
+
+routes = [
+  { pattern = "shotai.tech", custom_domain = true },
+  { pattern = "www.shotai.tech", custom_domain = true }
+]
+
+[assets]
+directory = "./public"
+not_found_handling = "single-page-application"

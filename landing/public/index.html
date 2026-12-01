@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en" data-accent="cobalt">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIShot — AI Vision Built Into GNOME PrtScr | shotai.tech</title>
+  <meta
+    name="description"
+    content="AIShot turns GNOME's native PrtScr screenshot overlay into an instant AI vision workspace. Click any word or drag a region and get answers beside your cursor, grounded in the full screen and the open document."
+  />
+  <meta name="theme-color" content="#05060a" />
+  <link rel="canonical" href="https://shotai.tech/" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://shotai.tech/" />
+  <meta property="og:title" content="AIShot — Point. Click. Understand." />
+  <meta
+    property="og:description"
+    content="Native GNOME Shell extension and GTK4 daemon. Double-press PrtScr, click any word or drag any region, and stream rich answers instantly. Coming soon to Windows, macOS, iOS, and Android."
+  />
+  <meta property="twitter:card" content="summary_large_image" />
+  <meta property="twitter:title" content="AIShot — AI Vision Inside PrtScr" />
+  <meta
+    property="twitter:description"
+    content="Double-press PrtScr. Click a word. Get a dual-image, document-aware answer beside your cursor. Live on GNOME; coming soon everywhere else."
+  />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Navigation -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" aria-label="AIShot Home">
+        <img src="/logo.png" alt="" width="26" height="26" class="brand-icon" />
+        <span class="brand-name">AIShot</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a href="#film">Demo</a>
+        <a href="#lab">Lab</a>
+        <a href="#features">Features</a>
+        <a href="#platforms">Platforms</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="accent-switcher" role="group" aria-label="Accent color">
+          <button type="button" class="accent-btn active" data-accent-pick="cobalt" aria-label="Cobalt accent" title="Cobalt accent">
+            <span class="swatch swatch-cobalt"></span>
+          </button>
+          <button type="button" class="accent-btn" data-accent-pick="silver" aria-label="Silver accent" title="Silver accent">
+            <span class="swatch swatch-silver"></span>
+          </button>
+          <button type="button" class="accent-btn" data-accent-pick="amber" aria-label="Amber accent" title="Amber accent">
+            <span class="swatch swatch-amber"></span>
+          </button>
+        </div>
+        <a href="#install" class="btn btn-primary btn-sm">Install</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO & PRODUCT FILM -->
+    <section class="hero" id="film">
+      <div class="container">
+        <div class="hero-copy">
+          <span class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            AI vision inside GNOME's screenshot tool
+          </span>
+          <h1 class="hero-title">
+            Point. Click.
+            <span class="title-accent">Understand everything.</span>
+          </h1>
+          <p class="hero-subtitle">
+            AIShot lives inside GNOME's native <code>PrtScr</code> overlay. Double-tap the key,
+            click any word or drag a region, and your AI answers right beside your cursor —
+            grounded in the full screen and the document behind it.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#install" class="btn btn-primary btn-lg">Install for GNOME</a>
+            <a href="#lab" class="btn btn-ghost btn-lg">Try the live demo</a>
+          </div>
+
+          <div class="hero-stats">
+            <div class="stat">
+              <span class="stat-val">0 ms</span>
+              <span class="stat-lbl">recapture lag</span>
+            </div>
+            <div class="stat">
+              <span class="stat-val">10+</span>
+              <span class="stat-lbl">AI providers</span>
+            </div>
+            <div class="stat">
+              <span class="stat-val">50+</span>
+              <span class="stat-lbl">file formats</span>
+            </div>
+            <div class="stat">
+              <span class="stat-val">&lt;2 ms</span>
+              <span class="stat-lbl">memory recall</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- THE 4-ACT PRODUCT FILM -->
+        <div class="cinema-wrapper" id="cinemaWrapper">
+          <div class="cinema-top">
+            <div class="cinema-meta">
+              <span class="live-dot"></span>
+              <span class="cinema-label">Live demo</span>
+              <span class="act-indicator" id="actIndicator">Act 1 · Zero-lag PrtScr</span>
+            </div>
+            <div class="cinema-controls">
+              <button type="button" class="ctrl-btn" id="speedToggleBtn" title="Playback speed">1×</button>
+              <button type="button" class="ctrl-btn" id="playPauseBtn" aria-label="Pause demo">Pause</button>
+              <button type="button" class="ctrl-btn" id="replayBtn" aria-label="Replay demo">Replay</button>
+            </div>
+          </div>
+
+          <div class="cinema-stage" id="cinemaStage" data-act="1">
+            <canvas id="energyCanvas" aria-hidden="true"></canvas>
+
+            <!-- GNOME Top Bar -->
+            <div class="gnome-topbar">
+              <div class="gnome-top-left">
+                <span class="gnome-pill-active">Activities</span>
+                <span class="gnome-app-name">Document Viewer · engine.py</span>
+              </div>
+              <div class="gnome-top-center">Thu Nov 27 · 00:22</div>
+              <div class="gnome-top-right">
+                <span class="gnome-sys-pill"><i></i>AIShot active</span>
+              </div>
+            </div>
+
+            <!-- Simulated Desktop -->
+            <div class="desktop-grid">
+              <!-- Left Window: Research PDF -->
+              <article class="mock-window win-pdf" id="mockWinPdf">
+                <header class="win-titlebar">
+                  <div class="win-dots"><span></span><span></span><span></span></div>
+                  <div class="win-title">Attention_Scaling_Laws.pdf</div>
+                  <div class="win-tag">p.14</div>
+                </header>
+                <div class="win-body pdf-body">
+                  <div class="pdf-heading">3.2 Information-Theoretic Objective</div>
+                  <p class="pdf-para">
+                    During token distillation, minimizing the forward divergence preserves mode
+                    coverage across rare reasoning chains. We evaluate
+                    <span class="target-word" id="movieTargetWord">Cross-Entropy</span>
+                    against a temperature-scaled teacher distribution:
+                  </p>
+                  <div class="pdf-equation">
+                    <code>L(θ) = -∑ y<sub>i</sub> · log p<sub>θ</sub>(x<sub>i</sub> | x<sub>&lt;i</sub>) + λ · KL(P ‖ Q)</code>
+                  </div>
+                  <div class="pdf-chart-mini">
+                    <svg viewBox="0 0 280 70" width="100%" height="70" aria-hidden="true">
+                      <line x1="18" y1="58" x2="266" y2="58" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
+                      <line x1="18" y1="8" x2="18" y2="58" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
+                      <path d="M22 16 C75 22, 130 44, 260 52" fill="none" stroke="#79aaff" stroke-width="1.8"/>
+                      <path d="M22 12 C80 30, 155 40, 260 43" fill="none" stroke="#5fe39a" stroke-width="1.4" stroke-dasharray="4 3"/>
+                      <circle cx="132" cy="36" r="3" fill="#e8c46a"/>
+                    </svg>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Right Window: Code Editor -->
+              <article class="mock-window win-code" id="mockWinCode">
+                <header class="win-titlebar">
+                  <div class="win-dots"><span></span><span></span><span></span></div>
+                  <div class="win-title">engine.py</div>
+                  <div class="win-tag">line 136</div>
+                </header>
+                <div class="win-body code-body">
+                  <div class="code-line"><span class="ln">132</span><span class="kw">status</span> = adapter.<span class="fn">probe</span>(cfg)</div>
+                  <div class="code-line"><span class="ln">133</span>cached, updated_at = <span class="kw">self</span>.db.<span class="fn">get_cached_models</span>(cfg[<span class="str">"id"</span>])</div>
+                  <div class="code-line code-drag-region" id="movieDragRegion">
+                    <div class="code-line-inner"><span class="ln">135</span><span class="kw">if</span> status.available <span class="kw">and</span> (<span class="kw">not</span> cached <span class="kw">or</span> expired):</div>
+                    <div class="code-line-inner"><span class="ln">136</span>&nbsp;&nbsp;<span class="kw">with</span> ThreadPoolExecutor(max_workers=<span class="num">8</span>) <span class="kw">as</span> pool:</div>
+                    <div class="code-line-inner"><span class="ln">137</span>&nbsp;&nbsp;&nbsp;&nbsp;res = pool.<span class="fn">map</span>(probe_one, configs) <span class="err-hint"># bottleneck?</span></div>
+                  </div>
+                  <div class="code-line"><span class="ln">138</span><span class="kw">return</span> <span class="fn">sorted</span>(res, key=<span class="kw">lambda</span> x: x[<span class="str">"sort_order"</span>])</div>
+                </div>
+              </article>
+            </div>
+
+            <!-- Frozen Wayland stage -->
+            <div class="stage-freeze-veil" id="stageFreezeVeil"></div>
+
+            <!-- Drag selection -->
+            <div class="drag-selection-box" id="movieDragBox">
+              <span class="drag-badge">Auto-send</span>
+            </div>
+
+            <!-- Context crop + reticle -->
+            <div class="crop-context-box" id="movieCropBox">
+              <span class="crop-label">crop.png</span>
+            </div>
+            <div class="target-reticle" id="movieReticle" aria-hidden="true">
+              <span class="reticle-ring"></span>
+              <span class="reticle-ring-outer"></span>
+              <span class="reticle-tick t-top"></span>
+              <span class="reticle-tick t-right"></span>
+              <span class="reticle-tick t-bottom"></span>
+              <span class="reticle-tick t-left"></span>
+            </div>
+
+            <!-- Context hub -->
+            <div class="daemon-hub" id="movieDaemonHub">
+              <div class="hub-pills">
+                <span class="hub-pill pill-cobalt" id="hubFull">full.png</span>
+                <span class="hub-pill pill-crimson" id="hubCrop">crop.png</span>
+                <span class="hub-pill pill-emerald" id="hubDoc">PDF p.14</span>
+                <span class="hub-pill pill-gold" id="hubMem">memory</span>
+              </div>
+            </div>
+
+            <!-- Floating answer popup -->
+            <aside class="aishot-gtk-popup" id="moviePopup" aria-label="AIShot answer popup">
+              <div class="gtk-header">
+                <span class="gtk-title">AIShot</span>
+                <span class="gtk-model-badge" id="popupModelBadge">claude-sonnet-4</span>
+                <span class="gtk-context-chip" id="popupCtxChip">Dual-image</span>
+              </div>
+              <div class="gtk-content" id="moviePopupContent">
+                <!-- Populated by cinema.js per act -->
+              </div>
+              <div class="gtk-presets">
+                <span>Explain</span>
+                <span>Define</span>
+                <span>Solve</span>
+                <span>Fix code</span>
+                <span>Summarize</span>
+              </div>
+              <div class="gtk-footer">
+                <span class="gtk-followup-input">Ask a follow-up…</span>
+                <span class="gtk-send-btn">↵</span>
+              </div>
+            </aside>
+
+            <!-- Provider popover -->
+            <aside class="gnome-provider-popover" id="movieProviderPopover" aria-label="Provider switcher">
+              <div class="popover-title">Provider</div>
+              <div class="popover-list" id="movieProviderList">
+                <div class="prov-row active" data-prov="opencode">
+                  <span class="dot-on"></span>
+                  <div class="prov-meta"><strong>OpenCode</strong><small>Local daemon + REST/SSE</small></div>
+                  <span class="prov-count">14</span>
+                </div>
+                <div class="prov-row" data-prov="antigravity">
+                  <span class="dot-on"></span>
+                  <div class="prov-meta"><strong>Antigravity</strong><small>Workspace read + resume</small></div>
+                  <span class="prov-count">8</span>
+                </div>
+                <div class="prov-row" data-prov="claude">
+                  <span class="dot-on"></span>
+                  <div class="prov-meta"><strong>Claude Code</strong><small>stream-json images</small></div>
+                  <span class="prov-count">5</span>
+                </div>
+                <div class="prov-row" data-prov="codex">
+                  <span class="dot-on"></span>
+                  <div class="prov-meta"><strong>Codex</strong><small>Multi-image + threads</small></div>
+                  <span class="prov-count">6</span>
+                </div>
+                <div class="prov-row" data-prov="ollama">
+                  <span class="dot-on"></span>
+                  <div class="prov-meta"><strong>Ollama</strong><small>Local vision · :11434</small></div>
+                  <span class="prov-count">4</span>
+                </div>
+                <div class="prov-row" data-prov="openai">
+                  <span class="dot-on"></span>
+                  <div class="prov-meta"><strong>OpenAI / Gemini / Groq</strong><small>Keys in GNOME Keyring</small></div>
+                  <span class="prov-count">18</span>
+                </div>
+              </div>
+            </aside>
+
+            <!-- GNOME screenshot dock -->
+            <div class="gnome-screenshot-dock" id="movieScreenshotDock">
+              <div class="gnome-panel-row">
+                <div class="gnome-seg">
+                  <span class="g-seg-btn active">Selection</span>
+                  <span class="g-seg-btn">Screen</span>
+                  <span class="g-seg-btn">Window</span>
+                </div>
+                <button type="button" class="gnome-capture-orb" id="movieCaptureOrb" tabindex="-1" aria-hidden="true">
+                  <span></span>
+                </button>
+                <div class="gnome-seg">
+                  <span class="g-mode-btn" id="movieShotBtn">Shot</span>
+                  <span class="g-mode-btn">Cast</span>
+                  <span class="g-mode-btn ai-toggle" id="movieAIToggle" title="AI Shot mode">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      <path d="M8 1l1.55 4.45L14 7l-4.45 1.55L8 13l-1.55-4.45L2 7l4.45-1.55L8 1zm4.5 9l.75 1.75L15 12.5l-1.75.75L12.5 15l-.75-1.75L10 12.5l1.75-.75.75-1.75zM3 1.5l.6 1.4L5 3.5l-1.4.6L3 5.5l-.6-1.4L1 3.5l1.4-.6.6-1.4z"/>
+                    </svg>
+                    AI
+                  </span>
+                </div>
+              </div>
+
+              <div class="aishot-dock-bar" id="movieAIShotBar">
+                <span class="dock-pill" id="dockProviderPill">✦ <b id="dockProviderText">OpenCode</b></span>
+                <span class="dock-pill" id="dockModelPill"><span id="dockModelText">claude-sonnet-4</span></span>
+                <span class="dock-icon-btn bolt active" id="dockBoltBtn" title="Instant auto-send">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <path d="M9.5 1L3.5 9H8l-1.5 6 6-8H8l1.5-6z"/>
+                  </svg>
+                </span>
+                <span class="dock-icon-btn" title="History">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <path d="M8 2a6 6 0 1 0 5.65 8h-1.6A4.5 4.5 0 1 1 8 3.5c1.38 0 2.61.62 3.43 1.6L9.5 7H14V2.5l-1.5 1.5A5.97 5.97 0 0 0 8 2zm-.5 3v4l3 1.8.75-1.23L9 8.2V5H7.5z"/>
+                  </svg>
+                </span>
+                <span class="dock-icon-btn" title="Settings">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <path d="M6.8 1l-.4 1.65a5.6 5.6 0 0 0-1.35.78L3.45 2.9 2.25 4.98l1.2 1.15a5.7 5.7 0 0 0 0 1.74l-1.2 1.15 1.2 2.08 1.6-.53c.41.32.87.59 1.35.78L6.8 13h2.4l.4-1.65c.48-.19.94-.46 1.35-.78l1.6.53 1.2-2.08-1.2-1.15a5.7 5.7 0 0 0 0-1.74l1.2-1.15-1.2-2.08-1.6.53a5.6 5.6 0 0 0-1.35-.78L9.2 1H6.8zM8 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="dock-hint" id="movieDockHint">Click a word or drag a region</div>
+            </div>
+
+            <!-- Keystroke HUD -->
+            <div class="keycap-hud" id="movieKeycapHud">
+              <div class="keycap-physical" id="movieKeycap">
+                <span class="key-label">PrtScr</span>
+                <span class="key-sub" id="movieKeySub">Tap ×2</span>
+              </div>
+              <div class="key-caption" id="movieKeyCaption">Waiting for PrtScr…</div>
+            </div>
+
+            <!-- Animated cursor -->
+            <div class="movie-cursor" id="movieCursor" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                <path d="M4 3L19 11.5L11.5 13.8L8.5 21L4 3Z" fill="#FFFFFF" stroke="#000000" stroke-width="1.6"/>
+              </svg>
+              <span class="cursor-click-ripple" id="cursorRipple"></span>
+            </div>
+
+            <!-- Subtitle -->
+            <div class="cinema-subtitle-bar">
+              <p class="cinema-subtitle" id="movieSubtitle">
+                Double-press <strong>PrtScr</strong> to fuse AI into GNOME's already-frozen screenshot stage.
+              </p>
+            </div>
+          </div>
+
+          <!-- Chapters -->
+          <div class="cinema-chapters">
+            <div class="timeline-track">
+              <div class="timeline-progress" id="timelineProgress"></div>
+            </div>
+            <div class="chapter-grid" role="tablist" aria-label="Demo chapters">
+              <button type="button" class="chapter-btn active" data-act="1" role="tab" aria-selected="true">
+                <span class="chap-num">01</span>
+                <span class="chap-title">PrtScr ×2</span>
+              </button>
+              <button type="button" class="chapter-btn" data-act="2" role="tab" aria-selected="false">
+                <span class="chap-num">02</span>
+                <span class="chap-title">Word reticle</span>
+              </button>
+              <button type="button" class="chapter-btn" data-act="3" role="tab" aria-selected="false">
+                <span class="chap-num">03</span>
+                <span class="chap-title">Auto-send</span>
+              </button>
+              <button type="button" class="chapter-btn" data-act="4" role="tab" aria-selected="false">
+                <span class="chap-num">04</span>
+                <span class="chap-title">Providers</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE LAB -->
+    <section class="section" id="lab">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Interactive</span>
+          <h2 class="section-title">Try the mechanics.</h2>
+          <p class="section-desc">
+            Two live demos, no install. Trigger the double-press window, then click a word to see
+            the dual-image capture and document context in action.
+          </p>
+        </div>
+
+        <div class="lab-grid">
+          <!-- Lab 1: Timing -->
+          <div class="lab-card">
+            <div class="lab-card-head">
+              <div>
+                <span class="lab-badge">01 · Trigger</span>
+                <h3>Single vs. double <code>PrtScr</code></h3>
+              </div>
+              <span class="timing-readout" id="tapDeltaReadout">Ready</span>
+            </div>
+            <p class="lab-card-sub">
+              Click once for GNOME's normal screenshot UI. Click twice within <strong>500 ms</strong>
+              to enter AI Shot.
+            </p>
+
+            <div class="trigger-arena" id="triggerArena">
+              <button type="button" class="physical-prtscr-btn" id="labPrtScrBtn">
+                <span class="key-top">PrtScr</span>
+                <span class="key-bottom">Tap once or twice</span>
+              </button>
+
+              <div class="shortcut-alt-row">
+                <button type="button" class="alt-key-btn" id="labDirectBtn">
+                  <code>&lt;Super&gt;&lt;Shift&gt;A</code>
+                  <span>Direct AI Shot</span>
+                </button>
+                <button type="button" class="alt-key-btn" id="labHistoryBtn">
+                  <code>&lt;Super&gt;&lt;Shift&gt;H</code>
+                  <span>SQLite history</span>
+                </button>
+              </div>
+
+              <div class="trigger-state-panel" id="triggerStatePanel" data-mode="idle">
+                <div class="trigger-state-title" id="triggerStateTitle">Waiting for a keystroke…</div>
+                <div class="trigger-state-desc" id="triggerStateDesc">
+                  A single press keeps your normal GNOME Shot / Cast workflow untouched.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lab 2: Reticle -->
+          <div class="lab-card lab-card-wide">
+            <div class="lab-card-head">
+              <div>
+                <span class="lab-badge">02 · Reticle</span>
+                <h3>Click a word to lock context</h3>
+              </div>
+              <div class="lab-tabs" role="tablist">
+                <button type="button" class="lab-tab active" data-doc-tab="pdf">PDF</button>
+                <button type="button" class="lab-tab" data-doc-tab="code">Code</button>
+                <button type="button" class="lab-tab" data-doc-tab="terminal">Trace</button>
+              </div>
+            </div>
+
+            <div class="reticle-lab-body">
+              <div class="lab-canvas-surface" id="labDocSurface">
+                <!-- Rendered by cinema.js -->
+              </div>
+
+              <div class="lab-xray-column">
+                <div class="xray-dual-row">
+                  <div class="xray-thumb">
+                    <div class="xray-thumb-hdr">
+                      <span class="dot-cobalt"></span>
+                      <span>full.png</span>
+                    </div>
+                    <div class="xray-mini-screen" id="xrayFullPreview">
+                      <div class="xray-focus-marker" id="xrayFullMarker"></div>
+                    </div>
+                  </div>
+                  <div class="xray-thumb">
+                    <div class="xray-thumb-hdr">
+                      <span class="dot-crimson"></span>
+                      <span>crop.png</span>
+                    </div>
+                    <div class="xray-mini-crop" id="xrayCropPreview">
+                      <span class="xray-crop-word" id="xrayCropWord">Click a word</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="xray-doc-slice" id="xrayDocSlice">
+                  <div class="xray-slice-hdr">
+                    <span class="dot-emerald"></span>
+                    <span id="xraySlicePath">/proc/… → open document</span>
+                  </div>
+                  <p id="xraySliceAnswer">
+                    Click any highlighted term to see how AIShot pairs full-screen coordinates,
+                    a reticle crop, and live open-file context.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Why AIShot</span>
+          <h2 class="section-title">Built into the compositor, not bolted on.</h2>
+          <p class="section-desc">
+            No portals, no clipboard dance, no lost context. AIShot works where your screen already is.
+          </p>
+        </div>
+
+        <div class="usp-grid">
+          <article class="usp-card">
+            <div class="usp-icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M9.5 1L3.5 9H8l-1.5 6 6-8H8l1.5-6z"/>
+              </svg>
+            </div>
+            <div class="usp-kicker">Zero-lag capture</div>
+            <h3>Reuses GNOME's frozen stage</h3>
+            <p>
+              Hooks <code>Main.screenshotUI</code> directly and composites from the already-frozen
+              Wayland texture. No extra screenshot round-trip, no portal delay.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <div class="usp-icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="7"/>
+                <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+              </svg>
+            </div>
+            <div class="usp-kicker">Dual-image context</div>
+            <h3>Click one word, keep the whole screen</h3>
+            <p>
+              Sends both <code>full.png</code> and a reticle-stamped <code>crop.png</code>, so the
+              model knows what you clicked and what you were doing.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <div class="usp-icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <path d="M14 2v6h6M8 13h8M8 17h5"/>
+              </svg>
+            </div>
+            <div class="usp-kicker">Document awareness</div>
+            <h3>Reads the file behind the pixels</h3>
+            <p>
+              Inspects <code>/proc/&lt;pid&gt;/fd</code> and command-line targets across 50+ formats —
+              PDF, XLSX, DOCX, Python, Rust — then searches full text via SQLite FTS5.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <div class="usp-icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M12 2a7 7 0 0 1 7 7c0 3-1.8 5.2-3.5 6.8-.7.7-1.1 1.6-1.2 2.7H9.7c-.1-1.1-.5-2-1.2-2.7C6.8 14.2 5 12 5 9a7 7 0 0 1 7-7z"/>
+                <path d="M9.5 21h5"/>
+              </svg>
+            </div>
+            <div class="usp-kicker">Working memory</div>
+            <h3>Remembers what you were doing</h3>
+            <p>
+              A 4-hour short-term buffer plus BM25 and recency-decayed FTS5 memories are injected
+              into the prompt in under 2 milliseconds.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <div class="usp-icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="14" rx="3"/>
+                <path d="M7 9l3 3-3 3M12 15h5"/>
+              </svg>
+            </div>
+            <div class="usp-kicker">Native answer HUD</div>
+            <h3>Answers beside your selection</h3>
+            <p>
+              A draggable GTK4 popup streams structured HTML, inline SVG diagrams, and Pygments
+              code blocks with one-click copy and follow-up chat.
+            </p>
+          </article>
+
+          <article class="usp-card">
+            <div class="usp-icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="10" rx="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </div>
+            <div class="usp-kicker">Any model</div>
+            <h3>Local CLIs, local models, or cloud</h3>
+            <p>
+              OpenCode, Antigravity, Claude, Codex, Ollama, and LM Studio, plus one-click OpenAI,
+              OpenRouter, Groq, and Gemini. Keys stay in GNOME Keyring.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURE -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Pipeline</span>
+          <h2 class="section-title">From keystroke to answer.</h2>
+        </div>
+
+        <div class="arch-flow-card">
+          <div class="arch-nodes">
+            <div class="arch-node">
+              <span class="node-step">01</span>
+              <h4>GNOME Shell</h4>
+              <p>Intercepts <code>PrtScr ×2</code>, tracks click vs. drag, writes <code>full.png</code> + <code>crop.png</code>.</p>
+            </div>
+            <div class="arch-conduit" aria-hidden="true"><span class="conduit-pulse"></span></div>
+            <div class="arch-node">
+              <span class="node-step">02</span>
+              <h4>D-Bus daemon</h4>
+              <p>Prewarms open-window metadata before you release the mouse button.</p>
+            </div>
+            <div class="arch-conduit" aria-hidden="true"><span class="conduit-pulse delay-1"></span></div>
+            <div class="arch-node">
+              <span class="node-step">03</span>
+              <h4>Context</h4>
+              <p>Stamps the reticle, reads open files, injects memory in under 2 ms.</p>
+            </div>
+            <div class="arch-conduit" aria-hidden="true"><span class="conduit-pulse delay-2"></span></div>
+            <div class="arch-node">
+              <span class="node-step">04</span>
+              <h4>Router</h4>
+              <p>Streams SSE or CLI JSON from any configured provider.</p>
+            </div>
+            <div class="arch-conduit" aria-hidden="true"><span class="conduit-pulse delay-3"></span></div>
+            <div class="arch-node">
+              <span class="node-step">05</span>
+              <h4>WebKit HUD</h4>
+              <p>Pins beside the selection and archives the conversation to SQLite.</p>
+            </div>
+          </div>
+
+          <div class="shortcut-strip">
+            <div class="sc-item"><kbd>PrtScr</kbd><span>Native GNOME shot</span></div>
+            <div class="sc-item"><kbd>PrtScr ×2</kbd><span>Instant AI Shot</span></div>
+            <div class="sc-item"><kbd>Super + Shift + A</kbd><span>Direct AI Shot</span></div>
+            <div class="sc-item"><kbd>Super + Shift + H</kbd><span>History</span></div>
+            <div class="sc-item"><kbd>Shift + Drag</kbd><span>Adjust region</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INSTALL -->
+    <section class="section" id="install">
+      <div class="container">
+        <div class="install-box">
+          <div class="install-left">
+            <span class="section-tag">Live now · GNOME 46–50</span>
+            <h2>Running in under a minute.</h2>
+            <p>
+              Compiles GSettings schemas, links <code>aishot@local</code> into GNOME Shell, registers
+              the D-Bus service, and pre-warms the GTK4 daemon.
+            </p>
+            <div class="install-links">
+              <a href="https://github.com/yosantosh/aishot" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">
+                View source on GitHub ↗
+              </a>
+              <span class="license-chip">MIT licensed · Wayland &amp; X11</span>
+            </div>
+          </div>
+
+          <div class="install-right">
+            <div class="terminal-card">
+              <div class="term-header">
+                <div class="win-dots"><span></span><span></span><span></span></div>
+                <span class="term-title">bash — install aishot</span>
+                <button type="button" class="copy-cmd-btn" id="copyInstallBtn">Copy</button>
+              </div>
+              <pre class="term-code" id="installCmdBlock"><code>git clone https://github.com/yosantosh/aishot.git
+cd aishot
+./scripts/install.sh</code></pre>
+              <div class="term-sub">
+                Verify: <code>gnome-extensions info aishot@local</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PLATFORMS -->
+    <section class="section" id="platforms">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Roadmap</span>
+          <h2 class="section-title">Born on GNOME. Coming to every screen.</h2>
+          <p class="section-desc">
+            Native capture hooks and floating AI HUDs are in development for Windows, macOS, iOS,
+            and Android.
+          </p>
+        </div>
+
+        <div class="platforms-grid">
+          <article class="plat-card plat-live">
+            <div class="plat-top">
+              <div class="plat-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <rect x="3" y="4" width="18" height="14" rx="2.5"/>
+                  <path d="M8 20h8M12 18v2"/>
+                </svg>
+              </div>
+              <span class="plat-status status-live">Live</span>
+            </div>
+            <h3>Linux · GNOME</h3>
+            <p>Native PrtScr hook, Wayland stage texture, GTK4 popup, document engine.</p>
+            <a href="#install" class="plat-action">Install →</a>
+          </article>
+
+          <article class="plat-card">
+            <div class="plat-top">
+              <div class="plat-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3 4.5L11 3.3V11.3H3V4.5ZM12 3.1L21 1.8V11.3H12V3.1ZM3 12.3H11V20.5L3 19.3V12.3ZM12 12.3H21V21.8L12 20.5V12.3Z"/>
+                </svg>
+              </div>
+              <span class="plat-status">Soon</span>
+            </div>
+            <h3>Windows 11</h3>
+            <p>PrtScr / Win+Shift+S overlay, WinUI 3 floating HUD.</p>
+            <button type="button" class="plat-notify-pick" data-platform="Windows">Notify me</button>
+          </article>
+
+          <article class="plat-card">
+            <div class="plat-top">
+              <div class="plat-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M16.36 12.76c-.03-2.55 2.08-3.78 2.18-3.84-1.19-1.74-3.04-1.98-3.69-2.01-1.56-.16-3.07.93-3.87.93-.8 0-2.03-.91-3.34-.88-1.71.03-3.3 1-4.18 2.54-1.8 3.12-.46 7.74 1.28 10.27.86 1.24 1.88 2.63 3.22 2.58 1.29-.05 1.78-.83 3.34-.83 1.56 0 2 .83 3.36.8 1.39-.02 2.27-1.26 3.12-2.51.99-1.44 1.39-2.84 1.41-2.91-.03-.01-2.79-1.07-2.83-4.04zM13.83 5.26c.71-.86 1.19-2.06 1.06-3.26-1.02.04-2.27.68-3 1.54-.65.75-1.23 1.98-1.08 3.15 1.15.09 2.31-.58 3.02-1.43z"/>
+                </svg>
+              </div>
+              <span class="plat-status">Soon</span>
+            </div>
+            <h3>macOS</h3>
+            <p>ScreenCaptureKit, SwiftUI glass HUD, Keychain vault.</p>
+            <button type="button" class="plat-notify-pick" data-platform="macOS">Notify me</button>
+          </article>
+
+          <article class="plat-card">
+            <div class="plat-top">
+              <div class="plat-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <rect x="7" y="2.5" width="10" height="19" rx="2.5"/>
+                  <line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>
+                </svg>
+              </div>
+              <span class="plat-status">Soon</span>
+            </div>
+            <h3>iOS &amp; iPadOS</h3>
+            <p>Action Button and Share Sheet, tap-a-word reticle.</p>
+            <button type="button" class="plat-notify-pick" data-platform="iOS">Notify me</button>
+          </article>
+
+          <article class="plat-card">
+            <div class="plat-top">
+              <div class="plat-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M5 10v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7H5z"/>
+                  <path d="M7.5 10a4.5 4.5 0 0 1 9 0"/>
+                  <path d="M8.5 5.5L7 3.5M15.5 5.5L17 3.5"/>
+                </svg>
+              </div>
+              <span class="plat-status">Soon</span>
+            </div>
+            <h3>Android</h3>
+            <p>Quick Settings tile, floating reticle bubble.</p>
+            <button type="button" class="plat-notify-pick" data-platform="Android">Notify me</button>
+          </article>
+        </div>
+
+        <div class="waitlist-card" id="waitlistCard">
+          <div class="waitlist-copy">
+            <h3>Get launch updates</h3>
+            <p>
+              Pick the platforms you want early builds for, or email
+              <a href="mailto:santosh@shotai.tech">santosh@shotai.tech</a> directly.
+            </p>
+            <div class="waitlist-chips" id="waitlistChips">
+              <button type="button" class="wl-chip active" data-os="Windows">Windows</button>
+              <button type="button" class="wl-chip active" data-os="macOS">macOS</button>
+              <button type="button" class="wl-chip" data-os="iOS">iOS</button>
+              <button type="button" class="wl-chip" data-os="Android">Android</button>
+            </div>
+          </div>
+
+          <form class="waitlist-form" id="waitlistForm">
+            <label for="waitlistEmail" class="sr-only">Your email address</label>
+            <input
+              id="waitlistEmail"
+              type="email"
+              required
+              placeholder="you@domain.com"
+              autocomplete="email"
+            />
+            <button type="submit" class="btn btn-primary">Notify me</button>
+          </form>
+          <div class="waitlist-feedback" id="waitlistFeedback" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <div class="brand">
+          <img src="/logo.png" alt="" width="22" height="22" class="brand-icon" />
+          <span class="brand-name">AIShot</span>
+          <span class="footer-domain">shotai.tech</span>
+        </div>
+        <p class="footer-tagline">
+          Zero-lag visual intelligence inside your OS screenshot workflow.
+        </p>
+      </div>
+
+      <div class="footer-founder">
+        <span class="founder-label">Founder contact</span>
+        <div class="founder-email-row">
+          <a href="mailto:santosh@shotai.tech" class="founder-email-link">santosh@shotai.tech</a>
+          <button type="button" class="copy-email-btn" id="copyEmailBtn">Copy</button>
+        </div>
+        <span class="founder-note">Early access, enterprise &amp; press</span>
+      </div>
+
+      <div class="footer-links">
+        <a href="#film">Demo</a>
+        <a href="#lab">Lab</a>
+        <a href="#platforms">Platforms</a>
+        <a href="https://github.com/yosantosh/aishot" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+
+    <div class="container footer-bottom">
+      <p>© 2026 AIShot · Santosh. All rights reserved.</p>
+      <p class="footer-legal-note">
+        GNOME extension &amp; daemon under MIT · Other platforms in development.
+      </p>
+    </div>
+  </footer>
+
+  <script src="/cinema.js" defer></script>
+</body>
+</html>

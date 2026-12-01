@@ -1,6 +1,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -25,6 +26,7 @@ export class ScreenshotIntegration {
 
         this._pressCoords = null;
         this._lastReleaseMeta = {isSingleClick: false, shiftHeld: false, clickX: 0, clickY: 0};
+        this._windowsSnapshot = [];
         this._activePopup = null;
         this._signalIds = [];
         this._areaSignalIds = [];
@@ -54,7 +56,11 @@ export class ScreenshotIntegration {
             style_class: 'screenshot-ui-tooltip',
             visible: false,
         });
-        ui._shotCastContainer.add_child(this._aiToggleBtn);
+        // Keep GNOME's order: Screenshot, Screencast, then AI
+        if (ui._castButton && ui._castButton.get_parent() === ui._shotCastContainer)
+            ui._shotCastContainer.insert_child_above(this._aiToggleBtn, ui._castButton);
+        else
+            ui._shotCastContainer.add_child(this._aiToggleBtn);
         ui.add_child(this._aiToggleTooltip);
         this._createdWidgets.push(this._aiToggleBtn, this._aiToggleTooltip);
 
@@ -254,12 +260,15 @@ export class ScreenshotIntegration {
             }),
         ]);
 
-        // 5. Refresh provider/model state when ScreenshotUI opens & reset AI mode on close
+        // 5. Refresh provider/model state & prewarm open window/document context when ScreenshotUI opens
         this._signalIds.push([
             ui,
             ui.connect('notify::visible', () => {
                 if (ui.visible) {
+                    this._recheckScreencastSupport();
                     this._boltBtn.checked = this._settings.get_boolean('auto-send-on-release');
+                    this._windowsSnapshot = this._collectOpenWindows();
+                    this._dbus.prewarmContext(this._windowsSnapshot);
                     this._syncStateFromDaemon().catch(logError);
                 } else {
                     this._closePopup();
@@ -276,6 +285,37 @@ export class ScreenshotIntegration {
 
         // Pre-warm daemon state asynchronously
         this._syncStateFromDaemon().catch(() => {});
+        this._recheckScreencastSupport();
+    }
+
+    // GNOME Shell checks ScreencastSupported only once at startup; if the
+    // screencast service was not yet ready, the cast button stays hidden.
+    _recheckScreencastSupport() {
+        const ui = this._ui;
+        if (!ui || ui._screencastSupported || typeof ui._syncCastButton !== 'function')
+            return;
+        Gio.DBus.session.call(
+            'org.gnome.Shell.Screencast',
+            '/org/gnome/Shell/Screencast',
+            'org.freedesktop.DBus.Properties',
+            'Get',
+            new GLib.Variant('(ss)', ['org.gnome.Shell.Screencast', 'ScreencastSupported']),
+            new GLib.VariantType('(v)'),
+            Gio.DBusCallFlags.NONE,
+            3000,
+            null,
+            (conn, res) => {
+                try {
+                    const [v] = conn.call_finish(res).deepUnpack();
+                    if (v.deepUnpack() === true && !ui._screencastSupported) {
+                        ui._screencastSupported = true;
+                        ui._syncCastButton();
+                    }
+                } catch {
+                    // Service unavailable; leave GNOME's state untouched
+                }
+            }
+        );
     }
 
     disable() {
@@ -628,6 +668,39 @@ export class ScreenshotIntegration {
         );
     }
 
+    _collectOpenWindows() {
+        try {
+            const focusWin = global.display.get_focus_window();
+            const wins = global.display.get_tab_list(Meta.TabList.NORMAL, null) || [];
+            return wins.map(w => {
+                const r = w.get_frame_rect();
+                return {
+                    id: w.get_id(),
+                    pid: w.get_pid(),
+                    title: w.get_title() || '',
+                    wm_class: w.get_wm_class() || '',
+                    gtk_app_id: w.get_gtk_application_id() || '',
+                    focused: w === focusWin,
+                    minimized: Boolean(w.minimized),
+                    rect: {x: r.x, y: r.y, w: r.width, h: r.height},
+                };
+            });
+        } catch {
+            return [];
+        }
+    }
+
+    _findWindowAtPoint(windows, px, py) {
+        for (const w of windows) {
+            if (w.minimized || !w.rect)
+                continue;
+            const r = w.rect;
+            if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h)
+                return w;
+        }
+        return windows.find(w => w.focused) || windows[0] || null;
+    }
+
     async _triggerAICapture() {
         const ui = this._ui;
         const stageContent = ui._stageScreenshot?.get_content();
@@ -721,6 +794,17 @@ export class ScreenshotIntegration {
             this._writeTexturePng(cropTex, cropRect, cropScale, cropPath),
         ]);
 
+        const windows = (this._windowsSnapshot && this._windowsSnapshot.length)
+            ? this._windowsSnapshot
+            : this._collectOpenWindows();
+        const hitX = (mode === 'area' && this._lastReleaseMeta?.clickX)
+            ? this._lastReleaseMeta.clickX
+            : Math.round(gx + gw / 2);
+        const hitY = (mode === 'area' && this._lastReleaseMeta?.clickY)
+            ? this._lastReleaseMeta.clickY
+            : Math.round(gy + gh / 2);
+        const targetWin = this._findWindowAtPoint(windows, hitX, hitY);
+
         const selectionMeta = {
             mode,
             is_single_click: isSingleClick,
@@ -733,6 +817,8 @@ export class ScreenshotIntegration {
             stage_w: Math.round(global.stage.width),
             stage_h: Math.round(global.stage.height),
             scale,
+            target_pid: targetWin ? targetWin.pid : 0,
+            windows: windows.slice(0, 15),
             ...cropBox,
         };
 

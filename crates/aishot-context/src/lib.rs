@@ -1,0 +1,139 @@
+//! Cross-platform context extraction orchestrator: combines browser extension, local documents,
+//! email stores, and bounded OS accessibility trees into `aishot_core::prompt::SourceContext`.
+
+pub mod a11y;
+pub mod active_doc;
+pub mod mail;
+pub mod web_store;
+pub mod windows_enum;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use aishot_core::prompt::SourceContext;
+
+use crate::mail::{build_mail_context, mail_app_for, MailContextFinder};
+use crate::web_store::{is_browser_window, WebContextStore};
+use crate::windows_enum::WindowInfo;
+
+/// Coordinates all local context providers for instant selections and quick-ask prompts.
+#[derive(Clone, Default)]
+pub struct ContextResolver {
+    pub web_store: Arc<WebContextStore>,
+    pub mail_finder: Arc<MailContextFinder>,
+}
+
+impl ContextResolver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resolve rich surrounding context for a highlighted text selection.
+    pub fn resolve_selection_context(
+        &self,
+        selected_text: &str,
+        win: Option<&WindowInfo>,
+    ) -> SourceContext {
+        let active = win.cloned().or_else(windows_enum::active_window);
+        let win_ref = active.as_ref();
+
+        // 1. Browser extension (most accurate DOM section + URL + heading)
+        if let Some(ctx) = self.web_store.build_context(selected_text, win_ref) {
+            return ctx;
+        }
+
+        // 2. Open local document (PDF / DOCX / XLSX / PPTX / EPUB / Code)
+        if let Some(w) = win_ref {
+            if let Some(ctx) = active_doc::resolve_doc_context(w, selected_text, "") {
+                return ctx;
+            }
+        }
+
+        // 3. Mail stores (Mailspring / Thunderbird / Betterbird)
+        let mail_app = mail_app_for(win_ref);
+        if !mail_app.is_empty() || win_ref.is_none() {
+            if let Some(hit) =
+                self.mail_finder
+                    .find(selected_text, mail_app, Duration::from_millis(400))
+            {
+                return build_mail_context(&hit, win_ref);
+            }
+        }
+
+        // 4. Bounded OS Accessibility tree (Windows UIA / macOS AX) — covers Gmail PWA, New Outlook, browsers without extension, IDEs
+        if let Some(ctx) = a11y::read_selection_context(win_ref, selected_text) {
+            return ctx;
+        }
+
+        base_window_context(win_ref)
+    }
+
+    /// Resolve context for Quick-Ask or screenshot over the active window.
+    pub fn resolve_window_context(&self, win: Option<&WindowInfo>) -> SourceContext {
+        let active = win.cloned().or_else(windows_enum::active_window);
+        let win_ref = active.as_ref();
+
+        if is_browser_window(win_ref) {
+            if let Some(item) = self.web_store.for_window(win_ref, Duration::from_secs(600)) {
+                if !item.context.is_empty() {
+                    return web_store::item_to_source_context(&item, win_ref);
+                }
+            }
+        }
+
+        if let Some(w) = win_ref {
+            if let Some(ctx) = active_doc::resolve_doc_context(w, "", "") {
+                return ctx;
+            }
+            let mail_app = mail_app_for(Some(w));
+            if !mail_app.is_empty() {
+                if let Some(hit) = self.mail_finder.find_by_subject(&w.title) {
+                    return build_mail_context(&hit, Some(w));
+                }
+            }
+        }
+
+        if let Some(ctx) = a11y::read_window_context(win_ref) {
+            return ctx;
+        }
+
+        base_window_context(win_ref)
+    }
+}
+
+fn base_window_context(win: Option<&WindowInfo>) -> SourceContext {
+    let Some(w) = win else {
+        return SourceContext::default();
+    };
+    SourceContext {
+        app: w.app.clone(),
+        window_title: w.title.clone(),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web_store::WebContextMessage;
+
+    #[test]
+    fn prefers_web_store_for_matching_browser_selection() {
+        let resolver = ContextResolver::new();
+        assert!(resolver.web_store.push(WebContextMessage {
+            selected: "Fourier transform".into(),
+            context: "A Fourier transform decomposes a signal into frequencies.".into(),
+            title: "Signal Processing".into(),
+            url: "https://example.org/fft".into(),
+            ..Default::default()
+        }));
+        let win = WindowInfo {
+            app: "msedge".into(),
+            title: "Signal Processing - Microsoft Edge".into(),
+            ..Default::default()
+        };
+        let ctx = resolver.resolve_selection_context("Fourier transform", Some(&win));
+        assert_eq!(ctx.url, "https://example.org/fft");
+        assert!(ctx.text.contains("decomposes a signal"));
+    }
+}

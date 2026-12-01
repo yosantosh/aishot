@@ -119,13 +119,28 @@ class CodexAdapter(ProviderAdapter):
             out_file = tf.name
 
         try:
-            # Place `-` (read prompt from stdin) BEFORE variadic `-i <FILE>...` so clap never
-            # mis-parses the prompt as an image path or fails with missing stdin.
+            # Build a temp file for the prompt so we avoid ARG_MAX limits and stdin race conditions.
+            with tempfile.NamedTemporaryFile(
+                prefix="aishot-codex-prompt-", suffix=".txt", mode="w", encoding="utf-8", delete=False
+            ) as pf:
+                prompt_file = pf.name
+                pf.write(prompt)
+        except Exception:
+            prompt_file = None
+
+        # Your ~/.codex/config.toml may set reasoning to "xhigh" and load MCP servers/plugins; for an
+        # on-screen answer that costs 15+ s. Fast mode skips the user config and asks for low effort.
+        speed_args: list[str] = []
+        if config.get("_fast"):
+            speed_args = ["--ignore-user-config", "-c", 'model_reasoning_effort="low"']
+
+        try:
             if provider_session_id:
                 cmd = [
                     cli,
                     "exec",
                     "resume",
+                    *speed_args,
                     "--skip-git-repo-check",
                     "-m",
                     chosen_model,
@@ -136,11 +151,14 @@ class CodexAdapter(ProviderAdapter):
                 for img in images:
                     if img and os.path.exists(img):
                         cmd.extend(["-i", img])
-                cmd.extend(["--", provider_session_id, "-"])
+                cmd.extend(["--", provider_session_id])
+                # Pass prompt via stdin to avoid ARG_MAX; use a writer thread.
+                use_stdin = True
             else:
                 cmd = [
                     cli,
                     "exec",
+                    *speed_args,
                     "-m",
                     chosen_model,
                     "--skip-git-repo-check",
@@ -153,7 +171,9 @@ class CodexAdapter(ProviderAdapter):
                 for img in images:
                     if img and os.path.exists(img):
                         cmd.extend(["-i", img])
+                # Pass `-` to tell codex to read from stdin
                 cmd.extend(["--", "-"])
+                use_stdin = True
 
             proc = subprocess.Popen(
                 cmd,

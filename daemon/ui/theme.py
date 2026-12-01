@@ -18,11 +18,22 @@ _CSS = """
 }
 
 .aishot-popup-header {
-    padding: 8px 12px;
+    padding: 6px 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.09);
     background-color: #22252f;
     border-top-left-radius: 16px;
     border-top-right-radius: 16px;
+}
+
+.aishot-popup-header button.flat {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 2px 4px;
+}
+
+.aishot-popup-header menubutton.aishot-badge > button {
+    min-height: 24px;
+    padding: 2px 8px;
 }
 
 .aishot-badge {
@@ -35,12 +46,58 @@ _CSS = """
 }
 
 .aishot-chip {
-    font-size: 11.5px;
-    padding: 3px 10px;
-    min-height: 24px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 0px 8px;
+    min-height: 19px;
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.08);
     color: #eef1f7;
+}
+
+.aishot-prompt-entry {
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 12.5px;
+    border-radius: 8px;
+}
+
+.aishot-prompt-entry > text {
+    min-height: 24px;
+}
+
+.aishot-send-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 4px;
+    border-radius: 8px;
+}
+
+.aishot-owner-label {
+    font-size: 10px;
+    color: rgba(238, 241, 247, 0.42);
+    padding: 0 6px;
+}
+
+.aishot-ctx-badge {
+    font-size: 10.5px;
+    min-height: 18px;
+    padding: 0 6px;
+    border-radius: 6px;
+    color: rgba(238, 241, 247, 0.62);
+}
+
+.aishot-ctx-badge:hover {
+    color: #eef1f7;
+    background-color: rgba(255, 92, 92, 0.16);
+}
+
+.aishot-chip-flow,
+.aishot-chip-flow > flowboxchild {
+    padding: 0;
+    margin: 0;
+    background: none;
+    min-height: 0;
 }
 
 .aishot-chip:hover {
@@ -140,11 +197,41 @@ _CSS = """
 }
 
 .aishot-footer {
-    padding: 8px 10px;
+    padding: 5px 7px;
     border-top: 1px solid rgba(255, 255, 255, 0.09);
     background-color: #22252f;
     border-bottom-left-radius: 16px;
     border-bottom-right-radius: 16px;
+}
+
+.aishot-top-grab {
+    min-height: 5px;
+    padding-top: 3px;
+    padding-bottom: 0px;
+    background-color: #1b1d24;
+    border-top-left-radius: 16px;
+    border-top-right-radius: 16px;
+}
+
+.aishot-top-grab-pill {
+    min-width: 30px;
+    min-height: 3px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.aishot-chrome-toggle {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 3px;
+    border-radius: 8px;
+    color: rgba(238, 241, 247, 0.72);
+}
+
+.aishot-chrome-toggle:hover,
+.aishot-chrome-toggle:checked {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #eef1f7;
 }
 
 .aishot-error-box {

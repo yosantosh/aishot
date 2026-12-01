@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <title>AIShot (16-48 px)</title>
+  <!-- Simplified for tiny sizes: no glow or rim, heavier corners, larger spark, no dot -->
+  <rect width="1024" height="1024" rx="228" fill="#0B0F17"/>
+  <g stroke="#A9C8FF" stroke-width="96" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M200 400V290a90 90 0 0 1 90-90h110"/>
+    <path d="M624 200h110a90 90 0 0 1 90 90v110"/>
+    <path d="M824 624v110a90 90 0 0 1-90 90H624"/>
+    <path d="M400 824H290a90 90 0 0 1-90-90V624"/>
+  </g>
+  <path d="M512 272C534 438 570 490 752 512C570 534 534 586 512 752C490 586 454 534 272 512C454 490 490 438 512 272Z" fill="#FFFFFF"/>
+</svg>

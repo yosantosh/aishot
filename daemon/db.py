@@ -120,6 +120,55 @@ class Database:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS doc_cache (
+                    file_path TEXT PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    total_units INTEGER NOT NULL DEFAULT 0,
+                    indexed_at INTEGER NOT NULL
+                );
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
+                    file_path UNINDEXED,
+                    unit_label UNINDEXED,
+                    content,
+                    tokenize='unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS short_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    app_name TEXT NOT NULL DEFAULT '',
+                    doc_path TEXT NOT NULL DEFAULT '',
+                    doc_name TEXT NOT NULL DEFAULT '',
+                    topic_tags TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_short_memories_expires
+                    ON short_memories(expires_at DESC, id DESC);
+
+                CREATE TABLE IF NOT EXISTS long_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL DEFAULT 'topic',
+                    content TEXT NOT NULL,
+                    keywords TEXT NOT NULL DEFAULT '',
+                    importance REAL NOT NULL DEFAULT 1.0,
+                    access_count INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    last_accessed_at INTEGER NOT NULL
+                );
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS long_memories_fts USING fts5(
+                    memory_id UNINDEXED,
+                    category,
+                    content,
+                    keywords,
+                    tokenize='unicode61'
+                );
                 """
             )
             self._conn.commit()
@@ -377,6 +426,33 @@ class Database:
             if title is not None:
                 self._rebuild_search_for_session(session_id)
 
+    def update_session_media(
+        self,
+        session_id: str,
+        *,
+        annotated_image_path: str | None = None,
+        selection: dict[str, Any] | None = None,
+    ) -> None:
+        fields: list[str] = []
+        params: list[Any] = []
+        if annotated_image_path is not None:
+            fields.append("annotated_image_path = ?")
+            params.append(annotated_image_path)
+        if selection is not None:
+            fields.append("selection_json = ?")
+            params.append(json.dumps(selection))
+        if not fields:
+            return
+        params.append(session_id)
+        with self._lock:
+            self._conn.execute(f"UPDATE sessions SET {', '.join(fields)} WHERE id = ?", params)
+            self._conn.commit()
+
+    def update_session_full_image(self, session_id: str, full_image_path: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE sessions SET full_image_path = ? WHERE id = ?", (full_image_path, session_id))
+            self._conn.commit()
+
     def add_message(
         self,
         session_id: str,
@@ -508,7 +584,8 @@ class Database:
                 ) AS last_answer
                 FROM sessions s
             """
-            where: list[str] = []
+            # Hide empty sessions (e.g. a pre-built quick-ask popup nobody typed into yet)
+            where: list[str] = ["EXISTS (SELECT 1 FROM messages m0 WHERE m0.session_id = s.id)"]
             params: list[Any] = []
 
             if query.strip():
@@ -570,3 +647,244 @@ class Database:
             for r in rows:
                 self.delete_session(r["id"])
             return len(rows)
+
+    # ------------------------------------------------------------------
+    # Document FTS5 indexing & deep search (Tier 2)
+    # ------------------------------------------------------------------
+
+    def is_doc_indexed(self, file_path: str, mtime_ns: int) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT mtime_ns FROM doc_cache WHERE file_path = ?", (file_path,)
+            ).fetchone()
+            return bool(row and row["mtime_ns"] == mtime_ns)
+
+    def replace_doc_chunks(
+        self, file_path: str, mtime_ns: int, chunks: list[tuple[str, str]]
+    ) -> None:
+        now = int(time.time() * 1000)
+        with self._lock:
+            self._conn.execute("DELETE FROM doc_chunks_fts WHERE file_path = ?", (file_path,))
+            if chunks:
+                self._conn.executemany(
+                    "INSERT INTO doc_chunks_fts(file_path, unit_label, content) VALUES (?, ?, ?)",
+                    [(file_path, lbl, text) for lbl, text in chunks if text.strip()],
+                )
+            self._conn.execute(
+                """
+                INSERT INTO doc_cache(file_path, mtime_ns, total_units, indexed_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(file_path) DO UPDATE SET
+                    mtime_ns = excluded.mtime_ns,
+                    total_units = excluded.total_units,
+                    indexed_at = excluded.indexed_at
+                """,
+                (file_path, mtime_ns, len(chunks), now),
+            )
+            self._conn.commit()
+
+    def search_doc_chunks(
+        self, query: str, file_paths: list[str] | None = None, limit: int = 5
+    ) -> list[dict[str, str]]:
+        tokens = [
+            t.strip().replace('"', "").replace("*", "")
+            for t in query.strip().split()
+            if len(t.strip()) >= 2
+        ]
+        if not tokens:
+            return []
+        fts_query = " OR ".join(f'"{t}"*' for t in tokens[:10])
+        with self._lock:
+            sql = (
+                "SELECT file_path, unit_label, content, bm25(doc_chunks_fts) AS score "
+                "FROM doc_chunks_fts WHERE doc_chunks_fts MATCH ?"
+            )
+            params: list[Any] = [fts_query]
+            if file_paths:
+                placeholders = ",".join("?" for _ in file_paths)
+                sql += f" AND file_path IN ({placeholders})"
+                params.extend(file_paths)
+            sql += " ORDER BY score ASC LIMIT ?"
+            params.append(limit)
+            rows = self._conn.execute(sql, params).fetchall()
+            return [
+                {
+                    "file_path": r["file_path"],
+                    "unit_label": r["unit_label"],
+                    "content": r["content"],
+                }
+                for r in rows
+            ]
+
+    # ------------------------------------------------------------------
+    # Two-Tier Memory (Short-Term TTL + Long-Term FTS5)
+    # ------------------------------------------------------------------
+
+    def add_short_memory(
+        self,
+        *,
+        session_id: str,
+        app_name: str,
+        doc_path: str,
+        doc_name: str,
+        topic_tags: str,
+        summary: str,
+        ttl_ms: int,
+        max_items: int = 20,
+    ) -> int:
+        now = int(time.time() * 1000)
+        expires_at = now + max(60_000, ttl_ms)
+        with self._lock:
+            self._conn.execute("DELETE FROM short_memories WHERE expires_at <= ?", (now,))
+            cur = self._conn.execute(
+                """
+                INSERT INTO short_memories(
+                    session_id, created_at, expires_at, app_name, doc_path,
+                    doc_name, topic_tags, summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, now, expires_at, app_name, doc_path, doc_name, topic_tags, summary),
+            )
+            mid = int(cur.lastrowid)
+            if max_items > 0:
+                self._conn.execute(
+                    """
+                    DELETE FROM short_memories WHERE id NOT IN (
+                        SELECT id FROM short_memories ORDER BY id DESC LIMIT ?
+                    )
+                    """,
+                    (max_items,),
+                )
+            self._conn.commit()
+            return mid
+
+    def list_short_memories(self, limit: int = 20) -> list[dict[str, Any]]:
+        now = int(time.time() * 1000)
+        with self._lock:
+            self._conn.execute("DELETE FROM short_memories WHERE expires_at <= ?", (now,))
+            self._conn.commit()
+            rows = self._conn.execute(
+                "SELECT * FROM short_memories ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def clear_short_memories(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM short_memories")
+            self._conn.commit()
+
+    def upsert_long_memory(
+        self,
+        *,
+        category: str,
+        content: str,
+        keywords: str = "",
+        importance: float = 1.0,
+        memory_id: int | None = None,
+    ) -> int:
+        now = int(time.time() * 1000)
+        with self._lock:
+            if memory_id is not None:
+                self._conn.execute(
+                    """
+                    UPDATE long_memories
+                    SET category = ?, content = ?, keywords = ?, importance = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (category, content, keywords, importance, now, memory_id),
+                )
+                mid = memory_id
+            else:
+                # Deduplicate identical or near-identical content lines cleanly
+                existing = self._conn.execute(
+                    "SELECT id, access_count, importance FROM long_memories WHERE lower(content) = lower(?)",
+                    (content.strip(),),
+                ).fetchone()
+                if existing:
+                    mid = int(existing["id"])
+                    self._conn.execute(
+                        """
+                        UPDATE long_memories
+                        SET access_count = access_count + 1,
+                            importance = MAX(importance, ?),
+                            keywords = CASE WHEN ? != '' THEN ? ELSE keywords END,
+                            updated_at = ?,
+                            last_accessed_at = ?
+                        WHERE id = ?
+                        """,
+                        (importance, keywords, keywords, now, now, mid),
+                    )
+                else:
+                    cur = self._conn.execute(
+                        """
+                        INSERT INTO long_memories(
+                            category, content, keywords, importance,
+                            access_count, created_at, updated_at, last_accessed_at
+                        ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                        """,
+                        (category, content.strip(), keywords, importance, now, now, now),
+                    )
+                    mid = int(cur.lastrowid)
+
+            self._conn.execute("DELETE FROM long_memories_fts WHERE memory_id = ?", (str(mid),))
+            self._conn.execute(
+                "INSERT INTO long_memories_fts(memory_id, category, content, keywords) VALUES (?, ?, ?, ?)",
+                (str(mid), category, content.strip(), keywords),
+            )
+            self._conn.commit()
+            return mid
+
+    def list_long_memories(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM long_memories ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def search_long_memories(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        tokens = [
+            t.strip().replace('"', "").replace("*", "")
+            for t in query.strip().split()
+            if len(t.strip()) >= 2
+        ]
+        with self._lock:
+            if not tokens:
+                return self.list_long_memories(limit=limit)
+            fts_query = " OR ".join(f'"{t}"*' for t in tokens[:10])
+            rows = self._conn.execute(
+                """
+                SELECT lm.*, bm25(long_memories_fts) AS bm25_score
+                FROM long_memories_fts
+                JOIN long_memories lm ON lm.id = CAST(long_memories_fts.memory_id AS INTEGER)
+                WHERE long_memories_fts MATCH ?
+                ORDER BY bm25_score ASC
+                LIMIT ?
+                """,
+                (fts_query, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def touch_long_memories(self, memory_ids: list[int]) -> None:
+        if not memory_ids:
+            return
+        now = int(time.time() * 1000)
+        with self._lock:
+            placeholders = ",".join("?" for _ in memory_ids)
+            self._conn.execute(
+                f"UPDATE long_memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN ({placeholders})",
+                [now, *memory_ids],
+            )
+            self._conn.commit()
+
+    def delete_long_memory(self, memory_id: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM long_memories_fts WHERE memory_id = ?", (str(memory_id),))
+            self._conn.execute("DELETE FROM long_memories WHERE id = ?", (memory_id,))
+            self._conn.commit()
+
+    def clear_long_memories(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM long_memories_fts")
+            self._conn.execute("DELETE FROM long_memories")
+            self._conn.commit()

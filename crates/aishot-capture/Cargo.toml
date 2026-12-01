@@ -1,0 +1,20 @@
+[package]
+name = "aishot-capture"
+description = "Fast cross-platform screen capture (xcap), global hotkeys, and selected-text grabber"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aishot-core = { path = "../aishot-core" }
+aishot-context = { path = "../aishot-context" }
+xcap.workspace = true
+image.workspace = true
+global-hotkey.workspace = true
+arboard.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+uiautomation.workspace = true
+windows-sys.workspace = true

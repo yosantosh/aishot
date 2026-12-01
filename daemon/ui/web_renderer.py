@@ -7,7 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import gi
 
@@ -86,14 +86,23 @@ def _sanitize_html(raw_html: str) -> str:
     return cleaned
 
 
+_BLOCK_TAG_RE = re.compile(
+    r"<(div|section|article|svg|table|h[1-6]|p|ul|ol|pre|style|html|body|figure|details|blockquote)\b",
+    flags=re.IGNORECASE,
+)
+_MD_SYNTAX_RE = re.compile(r"(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|```|\|.*\|)|\*\*[^*\n]+\*\*")
+
+
 def _looks_like_html(text: str) -> bool:
-    return bool(
-        re.search(
-            r"<(div|section|article|svg|table|h[1-6]|p|ul|ol|pre|style|html|body|figure|details|blockquote|span|b|strong|code)\b",
-            text,
-            flags=re.IGNORECASE,
-        )
-    )
+    """Decide whether the model chose HTML. An HTML answer starts with a tag; a Markdown answer
+    that merely contains an inline tag (<b>, <code>, an <svg> it was asked for) stays Markdown."""
+    stripped = text.lstrip()
+    if stripped.startswith("<") and _BLOCK_TAG_RE.match(stripped):
+        return True
+    if not _BLOCK_TAG_RE.search(text):
+        return False
+    # Block tags present but the text does not start with one: HTML only if there is no Markdown syntax
+    return not _MD_SYNTAX_RE.search(re.sub(r"<svg\b[\s\S]*?</svg>", "", text, flags=re.IGNORECASE))
 
 
 def prepare_html_fragment(raw_text: str, *, streaming: bool = False) -> str:
@@ -102,6 +111,12 @@ def prepare_html_fragment(raw_text: str, *, streaming: bool = False) -> str:
         return ""
 
     text = strip_code_fences(raw_text)
+    if streaming:
+        lower_pre = text.lower()
+        # Show immediate rendering feedback while document <head> or <style> streams before visible body
+        if "<head" in lower_pre and "</head>" not in lower_pre and "<body" not in lower_pre:
+            return '<div class="streaming-note"><span class="pulse-dot"></span>Rendering…</div>'
+
     text = _extract_full_html_parts(text)
 
     if streaming:
@@ -110,7 +125,8 @@ def prepare_html_fragment(raw_text: str, *, streaming: bool = False) -> str:
         last_close = text.lower().rfind("</style>")
         if last_open > last_close:
             before = text[:last_open]
-            return (before + '<div class="streaming-note">Preparing visual styles…</div>') if before.strip() else '<div class="streaming-note">Generating layout…</div>'
+            note = '<div class="streaming-note"><span class="pulse-dot"></span>Rendering…</div>'
+            return (before + note) if before.strip() else note
 
     if _looks_like_html(text):
         return _sanitize_html(text)
@@ -156,11 +172,23 @@ _BASE_HTML = """<!DOCTYPE html>
     line-height: 1.55;
     overflow-x: hidden;
   }
-  #turns-container {
-    padding: 12px 14px 16px 14px;
+  #width-probe {
+    position: absolute;
+    left: -10000px;
+    top: 0;
+    visibility: hidden;
+    width: max-content;
+    max-width: 520px;
+    padding: 10px 12px 12px 12px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
+  }
+  #turns-container {
+    padding: 10px 12px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
   .user-bubble {
     align-self: flex-end;
@@ -198,6 +226,31 @@ _BASE_HTML = """<!DOCTYPE html>
     border-radius: 12px;
     padding: 10px 13px;
     margin: 6px 0;
+  }
+  .answer {
+    background: linear-gradient(135deg, rgba(110, 168, 254, 0.18), rgba(87, 227, 137, 0.10));
+    border: 1px solid rgba(110, 168, 254, 0.45);
+    border-left: 4px solid var(--accent);
+    border-radius: 12px;
+    padding: 9px 13px;
+    margin: 4px 0 8px;
+    font-weight: 600;
+  }
+  .answer p { margin: 2px 0; }
+  .callout {
+    border-left: 4px solid #f9f06b;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px;
+    margin: 6px 0;
+  }
+  .grid > .card { margin: 0; }
+  .empty-hint {
+    color: var(--muted);
+    font-size: 12.5px;
+    padding: 6px 2px;
   }
   .badge {
     display: inline-block;
@@ -317,7 +370,40 @@ _BASE_HTML = """<!DOCTYPE html>
 </head>
 <body>
   <div id="turns-container"></div>
+  <div id="width-probe" aria-hidden="true"></div>
   <script>
+    const container = document.getElementById('turns-container');
+    let lastReportedH = -1;
+    let lastReportedW = -1;
+    const MAX_CONTENT_W = 520;
+    // Unwrapped width the content would like (capped). Independent of the current viewport width,
+    // so resizing the window never feeds back into this number.
+    function contentWidth() {
+      if (container.querySelector('svg, table, pre, img, .grid')) return MAX_CONTENT_W;
+      const probe = document.getElementById('width-probe');
+      probe.innerHTML = container.innerHTML;
+      const w = Math.ceil(probe.getBoundingClientRect().width);
+      probe.innerHTML = '';
+      return Math.min(MAX_CONTENT_W, w);
+    }
+    function reportHeight() {
+      if (!container || window.innerWidth < 120) return;
+      const rectH = container.getBoundingClientRect().height;
+      const h = Math.ceil(Math.max(rectH, container.scrollHeight));
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      const w = contentWidth();
+      if (w > 0 && Math.abs(w - lastReportedW) >= 4) {
+        lastReportedW = w;
+        if (handlers && handlers.aishotWidth) handlers.aishotWidth.postMessage(w);
+      }
+      if (h > 0 && Math.abs(h - lastReportedH) >= 2) {
+        lastReportedH = h;
+        if (handlers && handlers.aishotResize) handlers.aishotResize.postMessage(h);
+      }
+    }
+    if (window.ResizeObserver && container) {
+      new ResizeObserver(() => reportHeight()).observe(container);
+    }
     function attachCopyButtons() {
       document.querySelectorAll('pre').forEach(pre => {
         if (pre.querySelector('.copy-btn')) return;
@@ -340,6 +426,8 @@ _BASE_HTML = """<!DOCTYPE html>
       const nearBottom = (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - 80);
       el.innerHTML = htmlStr;
       attachCopyButtons();
+      reportHeight();
+      requestAnimationFrame(reportHeight);
       if (nearBottom) {
         window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' });
       }
@@ -370,7 +458,7 @@ def build_turns_inner_html(
         elif role == "assistant":
             if status == "streaming":
                 frag = prepare_html_fragment(streaming_text or content, streaming=True)
-                inner = frag if frag else '<div class="thinking-pill"><span class="pulse-dot"></span>Analyzing selection…</div>'
+                inner = frag if frag else '<div class="thinking-pill"><span class="pulse-dot"></span>Generating…</div>'
                 parts.append(f'<div class="assistant-turn">{inner}</div>')
             elif status == "error":
                 parts.append(f'<div class="error-card">Error: {html.escape(err or "Request failed")}</div>')
@@ -381,8 +469,11 @@ def build_turns_inner_html(
 
     if is_streaming and not any(t.get("status") == "streaming" for t in turns):
         frag = prepare_html_fragment(streaming_text, streaming=True)
-        inner = frag if frag else '<div class="thinking-pill"><span class="pulse-dot"></span>Analyzing selection…</div>'
+        inner = frag if frag else '<div class="thinking-pill"><span class="pulse-dot"></span>Generating…</div>'
         parts.append(f'<div class="assistant-turn">{inner}</div>')
+
+    if not parts and not turns:
+        parts.append('<div class="empty-hint">Ask anything — type below and press Enter.</div>')
 
     return "\n".join(parts)
 
@@ -400,11 +491,17 @@ def build_standalone_html_doc(inner_html: str, title: str = "AIShot Output") -> 
 class HtmlWebView(Gtk.Box):
     """System WebKit 6.0 conversation renderer with automatic MarkdownBox fallback."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        on_content_height: Callable[[int], None] | None = None,
+        on_content_width: Callable[[int], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.set_vexpand(True)
         self.set_hexpand(True)
 
+        self._on_content_height = on_content_height
+        self._on_content_width = on_content_width
         self._loaded = False
         self._pending_inner_html: str | None = None
         self._last_inner_html = ""
@@ -417,6 +514,10 @@ class HtmlWebView(Gtk.Box):
             ucm = WebKit.UserContentManager()
             ucm.register_script_message_handler("aishotCopy")
             ucm.connect("script-message-received::aishotCopy", self._on_js_copy)
+            ucm.register_script_message_handler("aishotResize")
+            ucm.connect("script-message-received::aishotResize", self._on_js_resize)
+            ucm.register_script_message_handler("aishotWidth")
+            ucm.connect("script-message-received::aishotWidth", self._on_js_width)
 
             settings = WebKit.Settings()
             settings.set_enable_javascript(True)
@@ -444,6 +545,9 @@ class HtmlWebView(Gtk.Box):
             self._fallback_scroll.set_child(self._fallback_box)
             self.append(self._fallback_scroll)
 
+    def set_on_content_height(self, callback: Callable[[int], None] | None) -> None:
+        self._on_content_height = callback
+
     @staticmethod
     def _on_js_copy(_ucm: Any, result: Any) -> None:
         try:
@@ -451,6 +555,35 @@ class HtmlWebView(Gtk.Box):
             _copy_text_to_clipboard(text)
         except Exception:
             pass
+
+    def _on_js_resize(self, _ucm: Any, result: Any) -> None:
+        if self._on_content_height is None:
+            return
+        try:
+            if result.is_number():
+                height = int(round(result.to_double()))
+                if height > 0:
+                    self._on_content_height(height)
+        except Exception:
+            pass
+
+    def _on_js_width(self, _ucm: Any, result: Any) -> None:
+        if self._on_content_width is None:
+            return
+        try:
+            if result.is_number():
+                width = int(round(result.to_double()))
+                if width > 0:
+                    self._on_content_width(width)
+        except Exception:
+            pass
+
+    def _emit_fallback_height(self) -> bool:
+        if self._fallback_box is not None and self._on_content_height is not None:
+            _, nat_h, _, _ = self._fallback_box.measure(Gtk.Orientation.VERTICAL, 490)
+            if nat_h > 0:
+                self._on_content_height(int(nat_h) + 20)
+        return False
 
     def _on_load_changed(self, _wv: Any, event: Any) -> None:
         if _HAS_WEBKIT6 and WebKit is not None and event == WebKit.LoadEvent.FINISHED:
@@ -520,6 +653,7 @@ class HtmlWebView(Gtk.Box):
                     txt = streaming_text if turn.get("status") == "streaming" else content
                     mb.set_markdown(txt or (f"Error: {turn.get('error_text')}" if turn.get("status") == "error" else ""))
                     self._fallback_box.append(mb)
+            GLib.idle_add(self._emit_fallback_height)
         return inner
 
     def save_html(self, output_path: str | Path, title: str = "AIShot Output") -> Path:

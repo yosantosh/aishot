@@ -10,6 +10,9 @@ import * as Screenshot from 'resource:///org/gnome/shell/ui/screenshot.js';
 
 import {AIShotDBusClient} from './dbusClient.js';
 import {ScreenshotIntegration} from './screenshotIntegration.js';
+import {SelectionWatcher} from './selectionWatcher.js';
+import {AIShotIndicator} from './panelIndicator.js';
+import {PopupBinder} from './popupBinder.js';
 
 const SHELL_KEYBINDINGS_SCHEMA = 'org.gnome.shell.keybindings';
 
@@ -37,6 +40,16 @@ export default class AIShotExtension extends Extension {
             }
         );
         this._integration.enable();
+
+        this._selectionWatcher = new SelectionWatcher(
+            this,
+            this._dbus,
+            this._settings,
+            sel => {
+                this._pendingPlacement = {...sel, createdAt: Date.now()};
+            }
+        );
+        this._selectionWatcher.enable();
 
         // Hook ScreenshotUI opening completion for double-press PrtScr switching
         this._uiOpenNotifyId = Main.screenshotUI.connect('notify::visible', () => {
@@ -68,6 +81,25 @@ export default class AIShotExtension extends Extension {
         );
 
         Main.wm.addKeybinding(
+            'quick-ask-shortcut',
+            this._settings,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            () => this._openQuickAsk()
+        );
+
+        this._syncIndicator();
+        this._panelIconId = this._settings.connect('changed::show-panel-icon', () => this._syncIndicator());
+
+        Main.wm.addKeybinding(
+            'selection-ai-shortcut',
+            this._settings,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            Shell.ActionMode.NORMAL,
+            () => this._selectionWatcher?.triggerNow()
+        );
+
+        Main.wm.addKeybinding(
             'history-shortcut',
             this._settings,
             Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
@@ -78,6 +110,11 @@ export default class AIShotExtension extends Extension {
         // Place floating AIShot output window beside user's selected region on Wayland
         this._windowCreatedId = global.display.connect('window-created', (_display, metaWindow) => {
             this._maybePlaceOutputWindow(metaWindow);
+        });
+
+        this._binder = new PopupBinder();
+        this._dbus.subscribeSignal('PopupOwner', (title, ownerId, ownerPid, ownerTitle) => {
+            this._binder?.setOwner(title, Number(ownerId), ownerPid, ownerTitle);
         });
 
         this._dbus.subscribeSignal('PinRequested', (title, pinned) => {
@@ -107,6 +144,16 @@ export default class AIShotExtension extends Extension {
 
         Main.wm.removeKeybinding('direct-ai-shortcut');
         Main.wm.removeKeybinding('history-shortcut');
+        Main.wm.removeKeybinding('selection-ai-shortcut');
+        Main.wm.removeKeybinding('quick-ask-shortcut');
+        if (this._panelIconId) {
+            this._settings.disconnect(this._panelIconId);
+            this._panelIconId = 0;
+        }
+        this._indicator?.destroy();
+        this._indicator = null;
+        this._selectionWatcher?.disable();
+        this._selectionWatcher = null;
 
         // Restore GNOME's native show-screenshot-ui binding cleanly
         Main.wm.removeKeybinding('show-screenshot-ui');
@@ -124,6 +171,8 @@ export default class AIShotExtension extends Extension {
         this._dbus?.destroy();
         this._dbus = null;
         this._trackedWindows.clear();
+        this._binder?.destroy();
+        this._binder = null;
         this._settings = null;
     }
 
@@ -146,6 +195,35 @@ export default class AIShotExtension extends Extension {
         if (!Main.screenshotUI.visible) {
             this._pendingAIMode = false;
             Screenshot.showScreenshotUI();
+        }
+    }
+
+    _openQuickAsk() {
+        if (Main.overview.visible)
+            Main.overview.hide();
+        // Place the popup near the pointer, using the same placement path as selections
+        const [x, y] = global.get_pointer();
+        this._pendingPlacement = {x, y, w: 1, h: 1, createdAt: Date.now()};
+        const send = meta => this._dbus.openQuickAsk(meta).catch(logError);
+        if (this._selectionWatcher)
+            this._selectionWatcher.collectQuickAskMeta(send);
+        else
+            send({});
+    }
+
+    _syncIndicator() {
+        const show = this._settings.get_boolean('show-panel-icon');
+        if (show && !this._indicator) {
+            this._indicator = new AIShotIndicator(this, {
+                quickAsk: () => this._openQuickAsk(),
+                aiShot: () => this._openDirectAIMode(),
+                history: () => this._dbus.openHistory().catch(logError),
+                settings: () => this._dbus.openSettings().catch(logError),
+            });
+            Main.panel.addToStatusArea('aishot-indicator', this._indicator);
+        } else if (!show && this._indicator) {
+            this._indicator.destroy();
+            this._indicator = null;
         }
     }
 
@@ -175,6 +253,7 @@ export default class AIShotExtension extends Extension {
 
             this._trackedWindows.set(title, metaWindow);
             metaWindow.connect('unmanaged', () => this._trackedWindows.delete(title));
+            this._binder?.trackPopup(title, metaWindow);
 
             if (this._settings?.get_boolean('pin-output-window')) {
                 try {
@@ -192,8 +271,9 @@ export default class AIShotExtension extends Extension {
             const place = () => {
                 try {
                     const frame = metaWindow.get_frame_rect();
-                    const pw = frame.width || 470;
-                    const ph = frame.height || 440;
+                    const pw = frame.width || 520;
+                    const ph = frame.height || 156;
+                    const expectedMaxH = Math.max(ph, 480);
 
                     const monIdx = global.display.get_monitor_index_for_rect(
                         new Mtk.Rectangle({
@@ -210,12 +290,14 @@ export default class AIShotExtension extends Extension {
                     const gap = 14;
                     let tx = rect.x;
                     let ty = rect.y + rect.h + gap;
+                    let placedAbove = false;
 
-                    // Prefer below selection; if clipped, try above, then right, then left
-                    if (ty + ph > workArea.y + workArea.height) {
-                        const aboveY = rect.y - ph - gap;
-                        if (aboveY >= workArea.y) {
-                            ty = aboveY;
+                    // Prefer below selection if max auto-fit height fits; else try above, right, or left
+                    if (ty + expectedMaxH > workArea.y + workArea.height) {
+                        const aboveMaxY = rect.y - expectedMaxH - gap;
+                        if (aboveMaxY >= workArea.y) {
+                            ty = rect.y - ph - gap;
+                            placedAbove = true;
                         } else if (rect.x + rect.w + gap + pw <= workArea.x + workArea.width) {
                             tx = rect.x + rect.w + gap;
                             ty = rect.y;
@@ -228,7 +310,53 @@ export default class AIShotExtension extends Extension {
                     tx = Math.clamp(tx, workArea.x + 8, Math.max(workArea.x + 8, workArea.x + workArea.width - pw - 8));
                     ty = Math.clamp(ty, workArea.y + 8, Math.max(workArea.y + 8, workArea.y + workArea.height - ph - 8));
 
-                    metaWindow.move_frame(false, Math.round(tx), Math.round(ty));
+                    let lastAutoX = Math.round(tx);
+                    let lastAutoY = Math.round(ty);
+                    let userMoved = false;
+                    let applyingMove = true;
+                    metaWindow.move_frame(false, lastAutoX, lastAutoY);
+                    applyingMove = false;
+
+                    const posId = metaWindow.connect('position-changed', () => {
+                        if (applyingMove)
+                            return;
+                        const cur = metaWindow.get_frame_rect();
+                        if (Math.abs(cur.x - lastAutoX) > 8 || Math.abs(cur.y - lastAutoY) > 8)
+                            userMoved = true;
+                    });
+
+                    const sizeId = metaWindow.connect('size-changed', () => {
+                        if (userMoved)
+                            return;
+                        try {
+                            const cur = metaWindow.get_frame_rect();
+                            const curW = cur.width || pw;
+                            const curH = cur.height || ph;
+                            const maxX = Math.max(workArea.x + 8, workArea.x + workArea.width - curW - 8);
+                            const maxY = Math.max(workArea.y + 8, workArea.y + workArea.height - curH - 8);
+                            const nx = Math.clamp(cur.x, workArea.x + 8, maxX);
+                            const desiredY = placedAbove ? (rect.y - curH - gap) : cur.y;
+                            const ny = Math.clamp(desiredY, workArea.y + 8, maxY);
+                            if (Math.abs(nx - cur.x) > 1 || Math.abs(ny - cur.y) > 1) {
+                                lastAutoX = Math.round(nx);
+                                lastAutoY = Math.round(ny);
+                                applyingMove = true;
+                                metaWindow.move_frame(false, lastAutoX, lastAutoY);
+                                applyingMove = false;
+                            }
+                        } catch {
+                            // ignore
+                        }
+                    });
+
+                    metaWindow.connect('unmanaged', () => {
+                        try {
+                            metaWindow.disconnect(posId);
+                            metaWindow.disconnect(sizeId);
+                        } catch {
+                            // ignore
+                        }
+                    });
                 } catch (e) {
                     logError(e, 'AIShot placement failed');
                 }

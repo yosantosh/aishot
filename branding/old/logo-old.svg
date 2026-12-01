@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <title>AIShot</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#121722"/>
+      <stop offset="1" stop-color="#05060A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="512" cy="512" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4A8FF5" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#4A8FF5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="frame" x1="200" y1="200" x2="824" y2="824" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#DCE9FF"/>
+      <stop offset="1" stop-color="#79AAFF"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="360" y1="300" x2="664" y2="724" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#A9C8FF"/>
+      <stop offset="1" stop-color="#4A8FF5"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background tile (platform masks crop to their own shape) -->
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <rect x="6" y="6" width="1012" height="1012" rx="222" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="12"/>
+  <circle cx="512" cy="512" r="360" fill="url(#glow)"/>
+
+  <!-- Viewfinder: four capture corners -->
+  <g stroke="url(#frame)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M232 384V300a68 68 0 0 1 68-68h84"/>
+    <path d="M640 232h84a68 68 0 0 1 68 68v84"/>
+    <path d="M792 640v84a68 68 0 0 1-68 68h-84"/>
+    <path d="M384 792h-84a68 68 0 0 1-68-68v-84"/>
+  </g>
+
+  <!-- AI spark -->
+  <path d="M512 300C530 432 560 486 704 512C560 538 530 592 512 724C494 592 464 538 320 512C464 486 494 432 512 300Z" fill="url(#spark)"/>
+
+  <!-- Instant-answer point -->
+  <circle cx="652" cy="372" r="30" fill="#E8C46A"/>
+</svg>

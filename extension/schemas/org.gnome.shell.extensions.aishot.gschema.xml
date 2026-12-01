@@ -26,5 +26,25 @@
       <default>['&lt;Super&gt;&lt;Shift&gt;h']</default>
       <summary>Shortcut to open AIShot History</summary>
     </key>
+    <key name="selection-ai-enabled" type="b">
+      <default>false</default>
+      <summary>Show an "Ask AI" chip after selecting text in any app</summary>
+    </key>
+    <key name="allow-email-storage" type="b">
+      <default>true</default>
+      <summary>Read the mail app's local storage (read-only) to give selected email text its full message as context; when off, a window snapshot is sent instead</summary>
+    </key>
+    <key name="quick-ask-shortcut" type="as">
+      <default>['&lt;Control&gt;&lt;Alt&gt;i']</default>
+      <summary>Open the AIShot quick-ask popup</summary>
+    </key>
+    <key name="show-panel-icon" type="b">
+      <default>true</default>
+      <summary>Show the AIShot icon in the top bar</summary>
+    </key>
+    <key name="selection-ai-shortcut" type="as">
+      <default>['&lt;Super&gt;e']</default>
+      <summary>Send the currently selected text to the AI</summary>
+    </key>
   </schema>
 </schemalist>

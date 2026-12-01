@@ -117,13 +117,78 @@ class TestEngineAndProviders(unittest.TestCase):
             self.assertEqual("".join(deltas), "Hello from AIShot!")
             self.assertEqual(final_box[0], "Hello from AIShot!")
 
-            # Verify BOTH full and crop images were encoded in payload
-            sent_parts = _MockOpenAIHandler.last_payload["messages"][0]["content"]
-            image_parts = [p for p in sent_parts if p.get("type") == "image_url"]
+            # Verify BOTH full and crop images were encoded in payload, as JPEG, with an output cap
+            payload = _MockOpenAIHandler.last_payload
+            user_msg = next(m for m in payload["messages"] if m["role"] == "user")
+            image_parts = [p for p in user_msg["content"] if p.get("type") == "image_url"]
             self.assertEqual(len(image_parts), 2)
+            self.assertTrue(all(p["image_url"]["url"].startswith("data:image/jpeg;base64,") for p in image_parts))
+            self.assertGreater(payload.get("max_tokens", 0), 0)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_fast_lane_auto_pick_and_text_selection_turn(self) -> None:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockOpenAIHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            # No fast provider configured yet -> falls back to None
+            self.assertIsNone(self.engine.get_fast_lane())
+            self.engine.add_openai_profile(
+                profile_id="local-ollama",
+                display_name="Ollama (Local)",
+                base_url=f"http://127.0.0.1:{port}/v1",
+                api_key="",
+                default_model="vision-fast",
+                preset="ollama",
+                requires_api_key=False,
+            )
+            self.assertEqual(self.engine.get_fast_lane(), ("local-ollama", "vision-fast"))
+            self.engine.set_fast_lane("off")
+            self.assertIsNone(self.engine.get_fast_lane())
+            self.engine.set_fast_lane("auto")
+
+            meta = {"x": 100, "y": 200, "window": {"pid": 0, "title": "Notes — Papers", "wm_class": "org.gnome.Papers"}}
+            sid, msg_id, pid, mid = self.engine.begin_text_selection_session("photosynthesis", meta)
+            self.assertEqual((pid, mid), ("local-ollama", "vision-fast"))
+            imgs, prompt = self.engine.prepare_text_selection_turn(sid, "photosynthesis", meta)
+            self.assertEqual(imgs, [])
+            self.assertIn("<selected_text>\nphotosynthesis\n</selected_text>", prompt)
+
+            done_ev = threading.Event()
+            out: list[str] = []
+            self.engine.run_session_turn_async(
+                sid, msg_id, prompt, [],
+                on_delta=lambda _c: None,
+                on_status=lambda _s: None,
+                on_done=lambda txt, _ms: (out.append(txt), done_ev.set()),
+                on_error=lambda err: (out.append("ERR " + err), done_ev.set()),
+            )
+            self.assertTrue(done_ev.wait(5.0))
+            self.assertEqual(out, ["Hello from AIShot!"])
+            msgs = _MockOpenAIHandler.last_payload["messages"]
+            self.assertEqual(len(msgs), 1)
+            sent = msgs[0]["content"]
+            self.assertIn("photosynthesis", sent if isinstance(sent, str) else sent[-1]["text"])
+            if isinstance(sent, list):
+                self.assertFalse(any(p.get("type") == "image_url" for p in sent))
+            session = self.db.get_session(sid)
+            self.assertEqual(session["selection"]["mode"], "text")
+
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_quick_ask_session_first_question(self) -> None:
+        sid = self.engine.create_quick_ask_session()
+        session = self.db.get_session(sid)
+        self.assertEqual(session["selection"]["mode"], "quick")
+        self.assertEqual(session["messages"], [])
+        _msg_id, imgs, prompt = self.engine.queue_followup(sid, "What is entropy?")
+        self.assertEqual(imgs, [])
+        self.assertTrue(prompt.startswith("You are AIShot"))
+        self.assertIn("What is entropy?", prompt)
 
     def test_cli_flag_quoting_for_agy_codex_claude(self) -> None:
         from unittest.mock import patch
@@ -137,10 +202,18 @@ class TestEngineAndProviders(unittest.TestCase):
 
         seen_cmds: list[list[str]] = []
 
+        stdin_payloads: list[str] = []
+
         class _FakeProc:
             def __init__(self, stdout_lines: list[str]) -> None:
                 import io
-                self.stdin = io.StringIO()
+
+                class _Stdin(io.StringIO):
+                    def close(self_inner) -> None:
+                        stdin_payloads.append(self_inner.getvalue())
+                        super().close()
+
+                self.stdin = _Stdin()
                 self.stdout = iter(stdout_lines)
                 self.stderr = io.StringIO("")
 
@@ -152,14 +225,21 @@ class TestEngineAndProviders(unittest.TestCase):
 
         cb = StreamCallbacks(lambda _c: None, lambda _s: None, lambda _t, _s, _m: None, lambda _e: None)
 
-        # Antigravity must attach --print= and --model= inline
+        # Antigravity sends prompt + images as stream-json on stdin, with --model= inline
         with patch("providers.antigravity_provider.resolve_cli", return_value="/usr/bin/agy"), patch(
             "subprocess.Popen",
             side_effect=lambda cmd, **_kw: (seen_cmds.append(cmd), _FakeProc(['{"event":"result","result":{"status":"SUCCESS","response":"ok"}}']))[1],
         ):
             AntigravityAdapter().run_turn({}, "gemini-3.8-flash-high", "explain", [str(img)], [], "", cb, threading.Event())
-        self.assertTrue(any(arg.startswith("--print=") for arg in seen_cmds[-1]))
+        self.assertIn("--input-format=stream-json", seen_cmds[-1])
         self.assertIn("--model=gemini-3.8-flash-high", seen_cmds[-1])
+        self.assertFalse(any(arg.startswith("--print=") for arg in seen_cmds[-1]))
+        # agy stream-json rejects "image" blocks: images must go as paths inside an --add-dir workspace
+        self.assertIn(f"--add-dir={img.resolve().parent}", seen_cmds[-1])
+        agy_msg = json.loads(stdin_payloads[-1])
+        blocks = agy_msg["message"]["content"]
+        self.assertTrue(all(b["type"] == "text" for b in blocks))
+        self.assertIn(str(img), blocks[0]["text"])
 
         # Codex must end with `-- -` and write prompt to stdin (not after variadic -i)
         with patch("providers.codex_provider.resolve_cli", return_value="/usr/bin/codex"), patch(
@@ -168,6 +248,27 @@ class TestEngineAndProviders(unittest.TestCase):
         ):
             CodexAdapter().run_turn({}, "gpt-5.6-terra", "explain", [str(img)], [], "", cb, threading.Event())
         self.assertEqual(seen_cmds[-1][-2:], ["--", "-"])
+        self.assertNotIn("--ignore-user-config", seen_cmds[-1])
+
+        # Codex fast mode skips the user config and lowers reasoning effort
+        with patch("providers.codex_provider.resolve_cli", return_value="/usr/bin/codex"), patch(
+            "subprocess.Popen",
+            side_effect=lambda cmd, **_kw: (seen_cmds.append(cmd), _FakeProc(['{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}']))[1],
+        ):
+            CodexAdapter().run_turn({"_fast": True}, "gpt-5.6-terra", "explain", [str(img)], [], "", cb, threading.Event())
+        self.assertIn("--ignore-user-config", seen_cmds[-1])
+        self.assertIn('model_reasoning_effort="low"', seen_cmds[-1])
+        self.assertEqual(seen_cmds[-1][-2:], ["--", "-"])
+
+        # Claude streams partial deltas and runs without agent tools
+        with patch("providers.claude_provider.resolve_cli", return_value="/usr/bin/claude"), patch(
+            "subprocess.Popen",
+            side_effect=lambda cmd, **_kw: (seen_cmds.append(cmd), _FakeProc(['{"type":"result","result":"ok"}']))[1],
+        ):
+            ClaudeAdapter().run_turn({"_fast": True}, "haiku", "explain", [str(img)], [], "", cb, threading.Event())
+        claude_cmd = next(c for c in reversed(seen_cmds) if "--input-format" in c)
+        self.assertIn("--include-partial-messages", claude_cmd)
+        self.assertEqual(claude_cmd[claude_cmd.index("--tools") + 1], "")
 
         # Claude read fallback must separate variadic --add-dir from prompt with `--`
         with patch("providers.claude_provider.resolve_cli", return_value="/usr/bin/claude"), patch(

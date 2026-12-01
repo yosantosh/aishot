@@ -29,19 +29,56 @@ Name=io.github.aishot.Daemon
 Exec=/usr/bin/python3 $DAEMON_SCRIPT --gapplication-service
 EOF
 
-echo "[4/5] Installing desktop entry -> $APP_DIR/io.github.aishot.Daemon.desktop"
+echo "[4/5] Installing app icon + desktop entry -> $APP_DIR/io.github.aishot.Daemon.desktop"
+ICON_DIR="$HOME/.local/share/icons/hicolor"
+mkdir -p "$ICON_DIR/scalable/apps" "$ICON_DIR/symbolic/apps"
+# Raster logo: remove the old vector icon so the PNG sizes are used
+rm -f "$ICON_DIR/scalable/apps/io.github.aishot.Daemon.svg"
+cp "$ROOT_DIR/branding/aishot-symbolic.svg" "$ICON_DIR/symbolic/apps/io.github.aishot.Daemon-symbolic.svg"
+for s in 16 32 48 64 128 256 512 1024; do
+    if [ -f "$ROOT_DIR/branding/png/aishot-$s.png" ]; then
+        mkdir -p "$ICON_DIR/${s}x${s}/apps"
+        cp "$ROOT_DIR/branding/png/aishot-$s.png" "$ICON_DIR/${s}x${s}/apps/io.github.aishot.Daemon.png"
+    fi
+done
+gtk-update-icon-cache -f -t "$ICON_DIR" >/dev/null 2>&1 || true
 mkdir -p "$APP_DIR"
 cat > "$APP_DIR/io.github.aishot.Daemon.desktop" <<EOF
 [Desktop Entry]
 Name=AIShot History
 Comment=Quick on-screen AI screenshot history and provider settings
 Exec=/usr/bin/python3 $DAEMON_SCRIPT
-Icon=$EXT_SRC/icons/aishot-ai-symbolic.svg
+Icon=io.github.aishot.Daemon
 Terminal=false
 Type=Application
 Categories=Utility;Graphics;
 StartupNotify=false
 EOF
+
+echo "[4b] Registering browser page-context native host (Chrome / Chromium / Brave / Edge / Vivaldi)"
+BROWSER_DIR="$ROOT_DIR/browser"
+NATIVE_HOST="$BROWSER_DIR/native_host.py"
+WEB_EXT_ID="efhhnehfdnoljoagkeeepfndilllkgkl"
+chmod +x "$NATIVE_HOST"
+for cfg in \
+    "$HOME/.config/google-chrome" \
+    "$HOME/.config/chromium" \
+    "$HOME/.config/BraveSoftware/Brave-Browser" \
+    "$HOME/.config/microsoft-edge" \
+    "$HOME/.config/vivaldi"; do
+    if [ -d "$cfg" ]; then
+        mkdir -p "$cfg/NativeMessagingHosts"
+        cat > "$cfg/NativeMessagingHosts/io.github.aishot.webcontext.json" <<EOF
+{
+  "name": "io.github.aishot.webcontext",
+  "description": "AIShot page context relay",
+  "path": "$NATIVE_HOST",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://$WEB_EXT_ID/"]
+}
+EOF
+    fi
+done
 
 echo "[5/5] Enabling extension $EXT_UUID..."
 if command -v gnome-extensions >/dev/null 2>&1; then
@@ -72,4 +109,5 @@ if command -v gdbus >/dev/null 2>&1 && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; t
         --method io.github.aishot.Daemon.Ping >/dev/null 2>&1 || true
 fi
 
+echo "Browser page context: open chrome://extensions, enable Developer mode, click 'Load unpacked' and pick $BROWSER_DIR"
 echo "Done! Note: on Wayland, log out and back in once if GNOME Shell hasn't discovered the new extension directory yet."

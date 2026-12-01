@@ -120,6 +120,60 @@ export class AIShotDBusClient {
         return JSON.parse(raw);
     }
 
+    prewarmContext(windowsList) {
+        try {
+            Gio.DBus.session.call(
+                BUS_NAME,
+                OBJECT_PATH,
+                IFACE_NAME,
+                'PrewarmContext',
+                new GLib.Variant('(s)', [JSON.stringify(windowsList)]),
+                new GLib.VariantType('(b)'),
+                Gio.DBusCallFlags.NO_AUTO_START,
+                1500,
+                null,
+                null
+            );
+        } catch {
+            // Fire-and-forget optimization; never block UI
+        }
+    }
+
+    async triggerTextSelection(text, meta) {
+        const [raw] = await this._call(
+            'TriggerTextSelection',
+            'ss',
+            [text, JSON.stringify(meta)],
+            '(s)',
+            8000
+        );
+        return JSON.parse(raw);
+    }
+
+    prewarmSelection(windowInfo) {
+        try {
+            Gio.DBus.session.call(
+                BUS_NAME,
+                OBJECT_PATH,
+                IFACE_NAME,
+                'PrewarmSelection',
+                new GLib.Variant('(s)', [JSON.stringify(windowInfo || {})]),
+                new GLib.VariantType('(b)'),
+                Gio.DBusCallFlags.NO_AUTO_START,
+                1500,
+                null,
+                null
+            );
+        } catch {
+            // Fire-and-forget optimization; never block UI
+        }
+    }
+
+    async openQuickAsk(meta = {}) {
+        const [ok] = await this._call('OpenQuickAskWithContext', 's', [JSON.stringify(meta)], '(b)', 4000);
+        return ok;
+    }
+
     async openHistory() {
         const [ok] = await this._call('OpenHistory', null, null, '(b)', 4000);
         return ok;

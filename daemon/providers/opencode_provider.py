@@ -14,11 +14,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .base import ModelInfo, ProviderAdapter, ProviderStatus, StreamCallbacks, resolve_cli, subprocess_env
+from .base import ModelInfo, ProviderAdapter, ProviderStatus, StreamCallbacks, image_mime, resolve_cli, subprocess_env
 
 
 class OpenCodeAdapter(ProviderAdapter):
     kind = "opencode"
+
+    def __init__(self) -> None:
+        self._prewarm_lock = threading.Lock()
+        self._prewarmed: tuple[float, str, str, str] | None = None
 
     def _service_info(self) -> dict[str, Any] | None:
         p = Path(
@@ -293,6 +297,55 @@ class OpenCodeAdapter(ProviderAdapter):
             )
         ]
 
+    # ------------------------------------------------------------------
+    # Session prewarm: create + configure a session while the user is still
+    # selecting, saving two HTTP round-trips on the critical path.
+    # ------------------------------------------------------------------
+
+    _PREWARM_TTL_S = 120.0
+
+    def _create_session(self, svc: dict[str, Any]) -> str:
+        created = self._http_json(svc, "/api/session", method="POST", body={}, timeout=5.0)
+        return (created.get("data") or {}).get("id") or ""
+
+    def _set_session_model(self, svc: dict[str, Any], sid: str, model_id: str) -> None:
+        self._http_json(
+            svc,
+            f"/api/session/{sid}/model",
+            method="POST",
+            body={"model": self._parse_model_ref(model_id)},
+            timeout=5.0,
+        )
+
+    def _take_prewarmed_session(self, svc: dict[str, Any], model_id: str) -> str:
+        with self._prewarm_lock:
+            entry = self._prewarmed
+            self._prewarmed = None
+        if not entry:
+            return ""
+        ts, url, mid, sid = entry
+        if url != svc["url"] or mid != model_id or time.monotonic() - ts > self._PREWARM_TTL_S:
+            return ""
+        return sid
+
+    def prewarm(self, config: dict[str, Any], model_id: str) -> None:
+        svc = self._service_info()
+        if not svc:
+            return
+        chosen = model_id or config.get("default_model") or self._default_model_from_config()
+        with self._prewarm_lock:
+            entry = self._prewarmed
+            if entry and entry[1] == svc["url"] and entry[2] == chosen and time.monotonic() - entry[0] < self._PREWARM_TTL_S:
+                return
+        try:
+            sid = self._create_session(svc)
+            if sid:
+                self._set_session_model(svc, sid, chosen)
+                with self._prewarm_lock:
+                    self._prewarmed = (time.monotonic(), svc["url"], chosen, sid)
+        except Exception:
+            pass
+
     @staticmethod
     def _parse_model_ref(model_id: str) -> dict[str, str]:
         variant = ""
@@ -367,20 +420,17 @@ class OpenCodeAdapter(ProviderAdapter):
     ) -> bool:
         callbacks.on_status(f"OpenCode: {model_id}")
         sid = provider_session_id
+        model_already_set = False
         if not sid:
-            created = self._http_json(svc, "/api/session", method="POST", body={}, timeout=5.0)
-            sid = (created.get("data") or {}).get("id") or ""
+            sid = self._take_prewarmed_session(svc, model_id)
+            model_already_set = bool(sid)
+        if not sid:
+            sid = self._create_session(svc)
             if not sid:
                 return False
 
-        model_ref = self._parse_model_ref(model_id)
-        self._http_json(
-            svc,
-            f"/api/session/{sid}/model",
-            method="POST",
-            body={"model": model_ref},
-            timeout=5.0,
-        )
+        if not model_already_set:
+            self._set_session_model(svc, sid, model_id)
 
         # Open SSE stream BEFORE posting prompt so no early deltas are missed.
         sse_url = svc["url"].rstrip("/") + "/api/event"
@@ -465,7 +515,7 @@ class OpenCodeAdapter(ProviderAdapter):
             name = "full_screen.png" if idx == 0 else f"selection_{idx}.png"
             files_payload.append(
                 {
-                    "uri": f"data:image/png;base64,{b64}",
+                    "uri": f"data:{image_mime(img_path)};base64,{b64}",
                     "source": {"type": "inline"},
                     "name": name,
                 }

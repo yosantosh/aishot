@@ -138,37 +138,37 @@ class AntigravityAdapter(ProviderAdapter):
         chosen_model = model_id or config.get("default_model") or self._default_model()
         callbacks.on_status(f"Antigravity: {chosen_model}")
 
-        add_dirs: list[str] = []
         valid_images = [p for p in images if p and os.path.exists(p)]
 
-        if valid_images and not provider_session_id:
+        # agy's stream-json input accepts only "text" content blocks, so images are passed as
+        # file paths (inside an --add-dir workspace) that the agent opens with its file viewer.
+        full_prompt = prompt
+        if valid_images:
             img_lines = "\n".join(
                 f"- Image {i + 1} ({'Full Screen' if i == 0 else 'Selected Area'}): {p}"
                 for i, p in enumerate(valid_images)
             )
             full_prompt = (
-                f"Inspect both attached image files using your file reader tool first:\n{img_lines}\n\n"
-                f"{prompt}"
+                f"First view these image files with your file viewer tool:\n{img_lines}\n\n{prompt}"
             )
-        elif valid_images:
-            img_lines = "\n".join(f"- Image {i + 1}: {p}" for i, p in enumerate(valid_images))
-            full_prompt = f"Image files for reference:\n{img_lines}\n\n{prompt}"
-        else:
-            full_prompt = prompt
+
+        stdin_payload = json.dumps(
+            {"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": full_prompt}]}}
+        ) + "\n"
 
         cmd = [
             cli,
-            f"--print={full_prompt}",
             f"--model={chosen_model}",
+            "--input-format=stream-json",
             "--output-format=stream-json",
             "--dangerously-skip-permissions",
             "--disable-slash-commands",
         ]
-
+        seen_dirs: set[str] = set()
         for img in valid_images:
             parent = str(Path(img).resolve().parent)
-            if parent not in add_dirs:
-                add_dirs.append(parent)
+            if parent not in seen_dirs:
+                seen_dirs.add(parent)
                 cmd.append(f"--add-dir={parent}")
 
         if provider_session_id:
@@ -177,11 +177,19 @@ class AntigravityAdapter(ProviderAdapter):
         proc = subprocess.Popen(
             cmd,
             env=subprocess_env(),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
         )
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(stdin_payload)
+            proc.stdin.flush()
+            proc.stdin.close()
+        except Exception:
+            pass
 
         conv_id = provider_session_id
         emitted_parts: list[str] = []

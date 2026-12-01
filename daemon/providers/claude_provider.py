@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .base import ModelInfo, ProviderAdapter, ProviderStatus, StreamCallbacks, resolve_cli, subprocess_env
+from .base import ModelInfo, ProviderAdapter, ProviderStatus, StreamCallbacks, image_mime, resolve_cli, subprocess_env
 
 
 _CLAUDE_MODELS = [
@@ -117,6 +117,7 @@ class ClaudeAdapter(ProviderAdapter):
             callbacks,
             cancel_event,
             t0,
+            fast=bool(config.get("_fast")),
         )
         if not ok and not cancel_event.is_set():
             self._run_read_tool_fallback(
@@ -140,12 +141,14 @@ class ClaudeAdapter(ProviderAdapter):
         callbacks: StreamCallbacks,
         cancel_event: threading.Event,
         t0: float,
+        fast: bool = False,
     ) -> bool:
+        # Build the command. Use --print as a boolean flag (NOT as -p <arg>) so it doesn't
+        # accidentally consume the next flag as the prompt text.
+        # Prompt is delivered via stdin using --input-format stream-json.
         cmd = [
             cli,
-            "-p",
-            "--tools",
-            "",
+            "--print",
             "--model",
             model_id,
             "--input-format",
@@ -153,8 +156,17 @@ class ClaudeAdapter(ProviderAdapter):
             "--output-format",
             "stream-json",
             "--verbose",
+            # Stream token deltas instead of one message at the end
             "--include-partial-messages",
+            # No tools/MCP: images arrive inline, so the agent toolset only adds prompt tokens and startup time
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--system-prompt",
+            "You are AIShot, a fast on-screen study assistant. Answer directly and concisely.",
         ]
+        if fast:
+            cmd.extend(["--effort", "low"])
         if provider_session_id:
             cmd.extend(["--resume", provider_session_id])
 
@@ -168,7 +180,7 @@ class ClaudeAdapter(ProviderAdapter):
             content_blocks.append(
                 {
                     "type": "image",
-                    "source": {"type": "base64", "media_type": "image/png", "data": b64},
+                    "source": {"type": "base64", "media_type": image_mime(img_path), "data": b64},
                 }
             )
         content_blocks.append({"type": "text", "text": prompt})
@@ -210,15 +222,15 @@ class ClaudeAdapter(ProviderAdapter):
         cancel_event: threading.Event,
         t0: float,
     ) -> None:
+        # Use --print as a standalone boolean flag; prompt goes as positional arg after `--`.
         cmd = [
             cli,
-            "-p",
+            "--print",
             "--model",
             model_id,
             "--output-format",
             "stream-json",
             "--verbose",
-            "--include-partial-messages",
             "--allowedTools",
             "Read",
         ]

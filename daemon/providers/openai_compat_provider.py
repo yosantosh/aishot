@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from secrets import get_api_key
-from .base import ModelInfo, ProviderAdapter, ProviderStatus, StreamCallbacks
+from .base import ModelInfo, ProviderAdapter, ProviderStatus, StreamCallbacks, image_mime
 
 
 OPENAI_PRESETS: dict[str, dict[str, Any]] = {
@@ -235,6 +237,9 @@ class OpenAICompatAdapter(ProviderAdapter):
         callbacks.on_status(f"{config.get('display_name', 'API')}: {chosen_model}")
 
         messages: list[dict[str, Any]] = []
+        system_prompt = config.get("_system_prompt") or ""
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
         # Replay prior conversation text + initial images cleanly for follow-ups.
         for idx, msg in enumerate(history_messages):
             role = msg.get("role")
@@ -251,26 +256,34 @@ class OpenAICompatAdapter(ProviderAdapter):
         else:
             messages.append({"role": "user", "content": prompt})
 
-        payload = json.dumps(
-            {
-                "model": chosen_model,
-                "messages": messages,
-                "stream": True,
-            }
-        ).encode("utf-8")
-
-        req = urllib.request.Request(
-            f"{base_url}/chat/completions",
-            data=payload,
-            headers=self._headers(config),
-            method="POST",
-        )
+        body: dict[str, Any] = {
+            "model": chosen_model,
+            "messages": messages,
+            "stream": True,
+        }
+        max_tokens = int(config.get("_max_tokens") or 0)
+        if max_tokens > 0:
+            body["max_tokens"] = max_tokens
+        reasoning = (config.get("extra") or {}).get("reasoning_effort")
+        if reasoning:
+            body["reasoning_effort"] = reasoning
+        payload = json.dumps(body).encode("utf-8")
 
         collected: list[str] = []
+        conn: http.client.HTTPConnection | None = None
         try:
-            with urllib.request.urlopen(req, timeout=120.0) as resp:
+            conn, resp = self._post_stream(base_url, "/chat/completions", payload, self._headers(config))
+            if resp.status >= 400:
+                err_body = resp.read().decode("utf-8", "ignore")[:500]
+                conn.close()
+                conn = None
+                callbacks.on_error(f"HTTP {resp.status}: {err_body or resp.reason}")
+                return
+            with resp:
                 for raw_line in resp:
                     if cancel_event.is_set():
+                        conn.close()
+                        conn = None
                         callbacks.on_error("Cancelled")
                         return
                     line = raw_line.decode("utf-8", "ignore").strip()
@@ -287,6 +300,8 @@ class OpenAICompatAdapter(ProviderAdapter):
                     if chunk.get("error"):
                         err = chunk["error"]
                         msg = err.get("message") if isinstance(err, dict) else str(err)
+                        conn.close()
+                        conn = None
                         callbacks.on_error(msg or "API error")
                         return
 
@@ -298,16 +313,98 @@ class OpenAICompatAdapter(ProviderAdapter):
                         collected.append(delta)
                         callbacks.on_delta(delta)
 
+                # Drain the rest so the keep-alive connection can be reused
+                try:
+                    resp.read()
+                except Exception:
+                    conn.close()
+                    conn = None
+            if conn is not None:
+                self._release_conn(base_url, conn)
+                conn = None
             callbacks.on_done("".join(collected).strip(), provider_session_id, int((time.monotonic() - t0) * 1000))
-        except urllib.error.HTTPError as exc:
-            err_body = ""
-            try:
-                err_body = exc.read().decode("utf-8", "ignore")[:500]
-            except Exception:
-                pass
-            callbacks.on_error(f"HTTP {exc.code}: {err_body or exc.reason}")
         except Exception as exc:
+            if conn is not None:
+                conn.close()
             callbacks.on_error(str(exc))
+
+    # ------------------------------------------------------------------
+    # Keep-alive connection pool: saves the TCP + TLS handshake (~150-400 ms)
+    # on every turn, and lets prewarm() open the connection before the user
+    # finishes selecting.
+    # ------------------------------------------------------------------
+
+    _POOL_IDLE_S = 50.0
+
+    def __init__(self) -> None:
+        self._pool: dict[str, list[tuple[float, http.client.HTTPConnection]]] = {}
+        self._pool_lock = threading.Lock()
+
+    @staticmethod
+    def _split_url(base_url: str) -> tuple[str, str, int, str]:
+        parsed = urllib.parse.urlparse(base_url)
+        scheme = parsed.scheme or "https"
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if scheme == "https" else 80)
+        return scheme, host, port, parsed.path.rstrip("/")
+
+    def _new_conn(self, base_url: str, timeout: float = 120.0) -> http.client.HTTPConnection:
+        scheme, host, port, _ = self._split_url(base_url)
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl.create_default_context())
+        return http.client.HTTPConnection(host, port, timeout=timeout)
+
+    def _acquire_conn(self, base_url: str) -> tuple[http.client.HTTPConnection, bool]:
+        now = time.monotonic()
+        with self._pool_lock:
+            idle = self._pool.get(base_url) or []
+            while idle:
+                ts, conn = idle.pop()
+                if now - ts < self._POOL_IDLE_S:
+                    return conn, True
+                conn.close()
+        return self._new_conn(base_url), False
+
+    def _release_conn(self, base_url: str, conn: http.client.HTTPConnection) -> None:
+        with self._pool_lock:
+            idle = self._pool.setdefault(base_url, [])
+            if len(idle) < 2:
+                idle.append((time.monotonic(), conn))
+                return
+        conn.close()
+
+    def _post_stream(
+        self, base_url: str, path: str, payload: bytes, headers: dict[str, str]
+    ) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+        _, _, _, prefix = self._split_url(base_url)
+        hdrs = dict(headers)
+        hdrs["Accept"] = "text/event-stream"
+        for attempt in range(2):
+            conn, reused = self._acquire_conn(base_url)
+            try:
+                conn.request("POST", prefix + path, body=payload, headers=hdrs)
+                return conn, conn.getresponse()
+            except (http.client.HTTPException, OSError):
+                conn.close()
+                # A pooled connection may have been closed by the server; retry once fresh
+                if not reused or attempt == 1:
+                    raise
+        raise RuntimeError("unreachable")
+
+    def prewarm(self, config: dict[str, Any], model_id: str) -> None:
+        base_url = (config.get("base_url") or "").rstrip("/")
+        if not base_url:
+            return
+        with self._pool_lock:
+            now = time.monotonic()
+            if any(now - ts < self._POOL_IDLE_S for ts, _ in self._pool.get(base_url) or []):
+                return
+        try:
+            conn = self._new_conn(base_url, timeout=120.0)
+            conn.connect()
+            self._release_conn(base_url, conn)
+        except Exception:
+            pass
 
     @staticmethod
     def _build_user_content(prompt: str, images: list[str]) -> list[dict[str, Any]]:
@@ -321,7 +418,7 @@ class OpenAICompatAdapter(ProviderAdapter):
             parts.append(
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{b64}"},
+                    "image_url": {"url": f"data:{image_mime(img_path)};base64,{b64}"},
                 }
             )
         parts.append({"type": "text", "text": prompt})

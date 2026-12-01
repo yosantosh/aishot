@@ -52,6 +52,15 @@ def resolve_cli(binary_name: str) -> str | None:
     return None
 
 
+def image_mime(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".webp":
+        return "image/webp"
+    return "image/png"
+
+
 @dataclass
 class ModelInfo:
     model_id: str
@@ -129,6 +138,9 @@ class ProviderAdapter(ABC):
         """Attempt zero-config local discovery/service warm-up."""
         st = self.probe(config)
         return (st.connected, st.reason or ("Connected" if st.connected else "Unavailable"))
+
+    def prewarm(self, config: dict[str, Any], model_id: str) -> None:
+        """Optional: prepare connections/sessions ahead of the next turn. Must not block long."""
 
     @abstractmethod
     def run_turn(
