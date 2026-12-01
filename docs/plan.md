@@ -33,6 +33,7 @@ AIShot = "AI screenshot": a quick doubt solver that lives across the whole OS.
 | E19 | **History keeps screenshots** so the user recognizes which ask it was. | Phase 6, Phase 19 |
 | E20 | **Context size: balance accuracy and speed, speed wins ties.** | Phase 14 |
 | E21 | **No OCR.** Images go straight to vision-capable LLMs. | Phase 9 to 14 (L3 = image only) |
+| E22 | **Adaptive answer window**: the LLM decides how big the answer window should be for its answer; the window opens at the best size and best place, mainly right next to the doubt without covering it. | Phase 15 (layout hint), Phase 18 (sizing and placement) |
 
 ### Corrections to the founder's assumptions (decided, explained)
 
@@ -233,6 +234,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 ### Phase 15. Visual markup language and streaming parser
 - **Goal**: E13, the contract between LLM and renderer.
 - **Scope**: spec `docs/visual-markup.md` for 3 styles: **Simple** (plain Markdown), **Beautiful** (tags + colors + diagrams), **Easy to understand** (steps, analogies, small diagrams). Tag whitelist, attributes, nesting rules. Incremental parser in `aishot-visual` that turns partial streamed text into a stable block tree (finished blocks never re-parse); graceful handling of malformed/unclosed tags (fallback to text). Prompt section that teaches the markup with short examples.
+  - **Layout hint (E22)**: the answer's first token is a tiny tag such as `<layout size="s|m|l|xl" shape="compact|wide|tall"/>`. The model picks it from what it is about to write (a one-line definition = `s compact`, a table or comparison = `l wide`, steps or a long explanation = `m tall`, a diagram = `l wide`). The parser reads it before any content, so the window can size itself before text arrives. A missing or invalid hint falls back to `m`. It costs about 10 output tokens.
 - **Deliverables**: parser + block model; fuzz tests (`cargo fuzz` or proptest); prompt templates; an eval script that asks 2 to 3 real models 20 sample questions and measures markup validity.
 - **Acceptance**: parser never panics on fuzz input; >= 95% valid outputs in the eval for the default model; parse cost per chunk well under 1 ms.
 
@@ -250,9 +252,15 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 
 ### Phase 18. Answer popup and follow-ups
 - **Goal**: E1/E2, small fast answer window.
+- **Adaptive size and placement (E22)**:
+  - **Size**: the window opens at the size in the layout hint (for example `s` about 360x200, `m` 480x360, `l` 640x480, `xl` 820x600 logical px, scaled for the monitor's DPI). It then grows smoothly to fit the real content as it streams, up to a cap of about 70% of the monitor's work area, after which the body scrolls. It never shrinks while text is still streaming, so the text doesn't jump.
+  - **Placement**: a placement solver uses the doubt's rectangle (selection bounds or the screenshot region) and the monitor's work area. It tries the side with the most free space in this order: right of the doubt, left, below, above. It never covers the doubt or the taskbar/dock, keeps a 12 px gap, and stays on the same monitor as the doubt. If nothing fits without overlap, it picks the position that covers the least of the doubt.
+  - **Stability**: the window moves at most once (when the hint arrives). After that, growth only extends away from the doubt. If the user drags or resizes the window, it stops adapting.
+  - **Speed**: the solver is pure math, well under 1 ms, so it keeps the "chip click to popup <= 50 ms" budget. It runs in `aishot-core` with unit tests for every edge of the screen and for multi-monitor and mixed-DPI setups.
+  - **Settings**: "Adaptive size" on by default, with an option for a fixed size, and a remembered position for people who prefer it.
 - **Scope**: popup anchored near selection/region, clamped to work area; states: gathering context, thinking, streaming, done, error; header with provider/model/style switch and "re-ask"; context chip showing which sources were used (click to view what was sent); follow-up input; copy, pin, open in main app, stop; Esc closes; no focus steal until user interacts.
 - **Deliverables**: popup window wired to engine + planner.
-- **Acceptance**: chip click to popup <= 50 ms; cancel stops provider; follow-up keeps context.
+- **Acceptance**: chip click to popup <= 50 ms; cancel stops provider; follow-up keeps context; the popup never covers the doubt when free space exists; placement tests pass for all four screen edges, multi-monitor and mixed DPI; a one-line answer opens small and a table answer opens wide.
 
 ### Phase 19. Main app window
 - **Goal**: E14, professional main app (screenshot tool and chip are just entry points).

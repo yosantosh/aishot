@@ -41,3 +41,8 @@ very important : this screenshot tool is not a main app, this Is just a screen s
 I did not thought about any security things: we need to design robut security in our app so that all things gonna safe.
 
 
+
+
+
+New idea (2026-12-02): adaptive answer window size and position.
+The LLM should decide how big the answer window needs to be for its answer. A one-word definition needs a small window; a comparison table, steps or a diagram needs a bigger or wider one. The window should open at the best possible size and at the best possible place, mainly right next to the doubt (the selected text or the screenshot region) without covering it, so the user can read the answer and the doubt together without moving anything.

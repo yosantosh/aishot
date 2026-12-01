@@ -33,5 +33,10 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - Security upgrades found by the first audit: `zip` 2.6 to 9.9 (path/symlink and AES advisories), `quick-xml` 0.36 to 0.42 (DoS advisories), `rusqlite` 0.32 to 0.43 (bundled SQLite CVE). `doc_context.rs` ported to the new quick-xml API, with a test for entity and character references.
 - Dependencies build without debug info in dev to keep the Codespace disk (32 GB) usable.
 
+## D10 (2026-12-02) Adaptive answer window (founder idea E22)
+- The LLM chooses a size class and shape with a `<layout size shape/>` hint as its first output; the app turns it into pixels.
+- **Reason**: the model knows whether it will write one line or a table before it writes it. Letting it pick a class (not raw pixels) keeps the window correct on every monitor size and DPI, and lets the app keep control of placement.
+- Placement is computed locally by a pure-math solver next to the doubt, never by the LLM: screen geometry is the app's job, and it must take well under 1 ms.
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.
