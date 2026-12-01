@@ -1,6 +1,6 @@
-# macOS minutes cost 10x on private repos, so this runs only on main and on demand
-# (`.\scripts\cs-build.cmd -Action ci-mac`).
-name: macOS
+# macOS release build + .dmg artifact. Tests run on every push in ci.yml; this packaging
+# workflow runs on main and on demand (`.\scripts\cs-build.cmd -Action ci-mac`).
+name: macOS release
 
 on:
   push:

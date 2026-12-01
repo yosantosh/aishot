@@ -48,8 +48,8 @@ Always invoke [scripts/cs-build.cmd](../../../scripts/cs-build.cmd) (which wraps
 
 ## CI (GitHub Actions)
 
-- `.github/workflows/ci.yml`: Linux fmt + clippy + test, Windows test (runs `#[cfg(windows)]` tests the Codespace cannot run), cargo-deny. Runs on pushes to `main` and `phase-*` branches and on PRs.
-- `.github/workflows/macos.yml`: macOS test + release build + unsigned `AIShot.dmg` artifact. Runs on `main` and on demand only, because macOS minutes cost 10x on private repos.
+- `.github/workflows/ci.yml`: Linux fmt + clippy + test, Windows test and macOS test (run the `#[cfg(windows)]` / `#[cfg(target_os = "macos")]` tests the Codespace cannot run), cargo-deny. Runs on pushes to `main` and `phase-*` branches and on PRs. Free and unlimited because the repo is public.
+- `.github/workflows/macos.yml`: macOS release build + unsigned `AIShot.dmg` artifact. Runs on `main` and on demand (`-Action ci-mac`).
 - Pushing needs the `yosantosh` account (`gh auth switch -u yosantosh`); `cs-build` switches back to the Codespace account automatically.
 
 Pass `-Package <crate-name>` (for example `-Package aishot-desktop`) to target a single crate when iterating fast.

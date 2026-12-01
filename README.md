@@ -36,3 +36,14 @@ gnome-extensions info aishot@local
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
+
+## License
+
+AIShot is **source-available, not open source**. It is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+
+- Allowed: personal use, study, research, hobby projects, and use by non-profit, educational, and government organizations.
+- Not allowed without a separate written commercial license: any commercial use, including selling it, bundling it into a paid product or service, or using it inside a company for business purposes.
+
+For a commercial license, contact santosh4thmarch@gmail.com.
+
+Versions published before December 2026 were released under the MIT License.
