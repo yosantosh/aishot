@@ -10,11 +10,15 @@
 
 pub mod cli_manager;
 pub mod cli_registry;
+pub mod config;
+pub mod context;
 pub mod db;
 pub mod doc_context;
 pub mod engine;
 pub mod error;
 pub mod images;
+pub mod layout;
+pub mod logging;
 pub mod models;
 pub mod process;
 pub mod prompt;

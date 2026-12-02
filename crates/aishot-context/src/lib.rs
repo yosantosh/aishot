@@ -5,7 +5,6 @@ pub mod a11y;
 pub mod active_doc;
 pub mod mail;
 pub mod web_store;
-pub mod windows_enum;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +13,7 @@ use aishot_core::prompt::SourceContext;
 
 use crate::mail::{build_mail_context, mail_app_for, MailContextFinder};
 use crate::web_store::{is_browser_window, WebContextStore};
-use crate::windows_enum::WindowInfo;
+use aishot_platform::windows::WindowInfo;
 
 /// Coordinates all local context providers for instant selections and quick-ask prompts.
 #[derive(Clone, Default)]
@@ -34,7 +33,9 @@ impl ContextResolver {
         selected_text: &str,
         win: Option<&WindowInfo>,
     ) -> SourceContext {
-        let active = win.cloned().or_else(windows_enum::active_window);
+        let active = win
+            .cloned()
+            .or_else(aishot_platform::windows::active_window);
         let win_ref = active.as_ref();
 
         // 1. Browser extension (most accurate DOM section + URL + heading)
@@ -70,7 +71,9 @@ impl ContextResolver {
 
     /// Resolve context for Quick-Ask or screenshot over the active window.
     pub fn resolve_window_context(&self, win: Option<&WindowInfo>) -> SourceContext {
-        let active = win.cloned().or_else(windows_enum::active_window);
+        let active = win
+            .cloned()
+            .or_else(aishot_platform::windows::active_window);
         let win_ref = active.as_ref();
 
         if is_browser_window(win_ref) {

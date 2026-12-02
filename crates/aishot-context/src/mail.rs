@@ -10,7 +10,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::windows_enum::WindowInfo;
+use aishot_platform::windows::WindowInfo;
 
 pub const MAX_BODY_CHARS: usize = 24_000;
 pub const SIDE_CHARS: usize = 6_000;

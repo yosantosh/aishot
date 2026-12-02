@@ -1,6 +1,6 @@
 [package]
-name = "aishot-capture"
-description = "Fast cross-platform screen capture (xcap), global hotkeys, and selected-text grabber"
+name = "aishot-platform"
+description = "AIShot OS services behind traits: screen capture, window list, selected text, global hotkeys"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,8 @@ publish = false
 
 [dependencies]
 aishot-core = { path = "../aishot-core" }
-aishot-context = { path = "../aishot-context" }
+serde.workspace = true
+thiserror.workspace = true
 xcap.workspace = true
 image.workspace = true
 global-hotkey.workspace = true

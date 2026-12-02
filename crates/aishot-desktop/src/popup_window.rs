@@ -16,13 +16,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     actions, bounds, div, point, px, rgb, size, App, AppContext as _, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds,
-    WindowKind, WindowOptions,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 
 use crate::app_state::AppState;
+use gpui_kit::{ease_out_quint, Animation, AnimationExt as _};
+
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CANVAS, BG_CARD, BG_ELEVATED, BORDER_SUBTLE,
+    Glass, GlassExt as _, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, MOTION_NORMAL,
     TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::visual_renderer::render_visual_response;
@@ -112,6 +114,7 @@ impl PopupWindow {
             show: true,
             is_movable: true,
             is_resizable: true,
+            window_background: WindowBackgroundAppearance::Blurred,
             ..Default::default()
         };
 
@@ -417,9 +420,8 @@ impl Render for PopupWindow {
                 .py_2()
                 .gap_2()
                 .justify_between()
-                .bg(rgb(BG_ELEVATED))
                 .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(Glass::Window.border())
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.start_window_move();
                 })
@@ -563,8 +565,7 @@ impl Render for PopupWindow {
             .gap_1p5()
             .p_2p5()
             .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_ELEVATED))
+            .border_color(Glass::Window.border())
             .child(
                 h_flex()
                     .gap_2()
@@ -609,11 +610,8 @@ impl Render for PopupWindow {
 
         v_flex()
             .size_full()
-            .bg(rgb(BG_CANVAS))
+            .glass(Glass::Window)
             .text_color(rgb(TEXT_PRIMARY))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
             .overflow_hidden()
             .key_context(POPUP_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -627,6 +625,11 @@ impl Render for PopupWindow {
                     .child(body),
             )
             .child(footer)
+            .with_animation(
+                "popup-enter",
+                Animation::new(MOTION_NORMAL).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t),
+            )
     }
 }
 

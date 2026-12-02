@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use aishot_core::doc_context::{self, DocUnits};
 use aishot_core::prompt::SourceContext;
 
-use crate::windows_enum::WindowInfo;
+use aishot_platform::windows::WindowInfo;
 
 pub const MAX_DOC_BYTES: u64 = 80 * 1024 * 1024;
 

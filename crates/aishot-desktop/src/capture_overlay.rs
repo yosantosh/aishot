@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use aishot_capture::screen::{normalize_selection, CapturedMonitor};
 use aishot_core::images::{prepare_rgba_screenshot, CropRect};
 use aishot_core::prompt::SourceContext;
+use aishot_platform::screen::{normalize_selection, CapturedMonitor};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, IconName, Selectable as _, Sizable as _};
 use gpui_kit::{
@@ -17,7 +17,12 @@ use gpui_kit::{
 use crate::app_state::AppState;
 use crate::popup_window::{PopupLaunch, PopupWindow};
 use crate::svg_render::rgba_to_render_image;
-use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, BG_CANVAS, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
+use gpui_kit::{ease_out_quint, Animation, AnimationExt as _};
+
+use crate::theme::{
+    Glass, GlassExt as _, ACCENT_AMBER, ACCENT_BLUE, MOTION_NORMAL, RADIUS_SM, TEXT_MUTED,
+    TEXT_ON_PRIMARY, TEXT_PRIMARY,
+};
 
 actions!(aishot_overlay, [CancelOverlay]);
 
@@ -299,19 +304,16 @@ impl Render for CaptureOverlay {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .rounded(px(14.0))
-                    .bg(rgb(BG_CANVAS))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .glass(Glass::Floating)
                     .child(
                         div()
                             .px_2()
                             .py_1()
-                            .rounded(px(8.0))
-                            .bg(rgb(ACCENT_BLUE))
+                            .rounded(px(RADIUS_SM))
+                            .bg(rgb(TEXT_PRIMARY))
                             .text_xs()
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .text_color(rgb(0x13151b))
+                            .text_color(rgb(TEXT_ON_PRIMARY))
                             .child("AI Shot"),
                     )
                     .child(
@@ -386,6 +388,11 @@ impl Render for CaptureOverlay {
                     ),
             );
 
-        root.child(toolbar)
+        // The overlay itself appears instantly; only the toolbar eases up 8 px.
+        root.child(toolbar.with_animation(
+            "overlay-toolbar-enter",
+            Animation::new(MOTION_NORMAL).with_easing(ease_out_quint()),
+            |el, t| el.bottom(px(20.0 + 8.0 * t)).opacity(t),
+        ))
     }
 }

@@ -65,7 +65,7 @@ Test coverage is thin: 0 tests for the CLI, 2 for the desktop app, none for stre
 
 ## Gaps against the plan (missing entirely)
 
-- Platform traits and mock impls (Phase 3). OS code is called directly through `cfg` blocks.
+- ~~Platform traits and mock impls (Phase 3).~~ Done in Phase 3: `aishot-platform` with `ScreenCapture`, `WindowLister`, `SelectionReader`, `Platform::native()` and `Platform::mock(...)`. The UI-thread blocking calls are still there; they move off the UI thread in Phases 7 and 8.
 - Any macOS accessibility, selection, or permission code.
 - Security module: redaction, app denylist (password managers, incognito), untrusted-data wrapping.
 - "Ask AI" selection chip window.

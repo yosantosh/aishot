@@ -1,6 +1,6 @@
 [package]
 name = "aishot-context"
-description = "Cross-platform desktop context extraction (open windows, documents, browser extension, mail stores, accessibility)"
+description = "Cross-platform desktop context extraction (documents, browser extension, mail stores, accessibility)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 aishot-core = { path = "../aishot-core" }
+aishot-platform = { path = "../aishot-platform" }
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
@@ -17,12 +18,8 @@ rusqlite.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 
-[target.'cfg(not(windows))'.dependencies]
-xcap.workspace = true
-
 [target.'cfg(windows)'.dependencies]
 uiautomation.workspace = true
-windows-sys.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

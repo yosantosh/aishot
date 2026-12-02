@@ -10,6 +10,7 @@ use aishot_core::db::Db;
 use aishot_core::engine::{Engine, ProviderRow};
 use aishot_core::prompt::AnswerStyle;
 use aishot_core::providers::ModelInfo;
+use aishot_platform::Platform;
 
 #[derive(Debug, Clone)]
 pub struct AppPreferences {
@@ -23,6 +24,7 @@ pub struct AppState {
     pub runtime: tokio::runtime::Runtime,
     pub engine: Arc<Engine>,
     pub context: ContextResolver,
+    pub platform: Platform,
     pub prefs: Mutex<AppPreferences>,
     pub cached_providers: Arc<Mutex<Vec<ProviderRow>>>,
     pub cached_models: Arc<Mutex<Vec<ModelInfo>>>,
@@ -49,6 +51,7 @@ impl AppState {
             runtime,
             engine,
             context: ContextResolver::new(),
+            platform: Platform::native(),
             prefs: Mutex::new(AppPreferences {
                 active_provider,
                 active_model,

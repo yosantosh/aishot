@@ -5,7 +5,7 @@ use aishot_core::prompt::SourceContext;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::windows_enum::WindowInfo;
+use aishot_platform::windows::WindowInfo;
 
 pub const MAX_NODES: usize = 2500;
 pub const MAX_DEPTH: usize = 45;
@@ -127,8 +127,8 @@ pub fn read_window_context(win: Option<&WindowInfo>) -> Option<SourceContext> {
 #[cfg(target_os = "windows")]
 mod win_uia {
     use super::{assemble_a11y_context, MAX_DEPTH, MAX_NODES};
-    use crate::windows_enum::WindowInfo;
     use aishot_core::prompt::SourceContext;
+    use aishot_platform::windows::WindowInfo;
     use std::time::{Duration, Instant};
     use uiautomation::patterns::{UITextPattern, UIValuePattern};
     use uiautomation::types::ControlType;

@@ -4,7 +4,7 @@ description: >-
   AIShot Desktop GPUI architecture, visual rendering system, context extraction, and remote
   GitHub Codespaces build workflow. Use whenever designing or implementing AIShot's desktop UI
   (capture overlay, floating popup, semantic cards, resvg SVG diagrams, history, settings) or
-  modifying crates/aishot-desktop, crates/aishot-capture, crates/aishot-context, or crates/aishot-core.
+  modifying crates/aishot-desktop, crates/aishot-platform, crates/aishot-context, or crates/aishot-core.
   Pairs with gpui-kit, gpui-kit-design-guides, rust-best-practices, and rust-port.
 ---
 
@@ -17,8 +17,8 @@ Before writing GPUI code, read the installed `gpui-kit` and `gpui-kit-design-gui
 Dependencies point strictly downward:
 
 - `crates/aishot-core`: Providers (CLI + `OpenAiCompat`), `Engine`, `prompt.rs`, `doc_context.rs`, `db.rs` (SQLite WAL + FTS5), `secrets.rs`, `images.rs`. Zero UI imports.
-- `crates/aishot-context`: Windows/macOS context extraction (`windows_enum`, `active_doc`, `web_store` + browser native messaging, `mail`, bounded `a11y` tree walker).
-- `crates/aishot-capture`: `xcap` multi-monitor capture (<15 ms), DPI mapping, `global-hotkey` (`PrtScr` single/double-tap), UIA/AX selected-text extraction.
+- `crates/aishot-context`: context extraction (`active_doc`, `web_store` + browser native messaging, `mail`, bounded `a11y` tree walker). Depends on `aishot-platform`.
+- `crates/aishot-platform`: OS services behind traits (`ScreenCapture`, `WindowLister`, `SelectionReader` in `Platform`, with `mock` impls for tests): `xcap` capture, window list, `global-hotkey`, UIA/AX selected text.
 - `crates/aishot-desktop`: Pure Rust + `gpui-kit` desktop app (`tray-icon`, fullscreen capture overlay, floating mini-popup, visual output renderer, History, Settings).
 - `crates/aishot-cli`: Headless CLI front-end for smoke-testing `aishot-core`.
 
@@ -38,9 +38,9 @@ AIShot desktop renders colorful, explainable answers **without a WebView** by co
    - `<badge>...</badge>` — compact status pill
 3. **Inline `<svg>` Diagrams**: Rasterize `<svg viewBox="...">...</svg>` blocks via `resvg` + `tiny_skia::Pixmap` (cached by content hash) into a `gpui::RenderImage` / `ImageSource` so diagrams stay crisp at any monitor DPI.
 
-### Theme Tokens (AIShot Dark Palette)
-Keep theme tokens aligned with `aishot-core/src/prompt.rs` and `gpui_kit::component::theme`:
-- Canvas: `#1b1d24` | Card: `#242733` | Diagram Surface: `#13151b`
+### Theme Tokens
+Colors, glass, radius, and motion tokens are defined in `crates/aishot-desktop/src/theme.rs` and explained in the `aishot-design-system` skill (OLED black canvas, white text, liquid glass, motion). Use those tokens; the old palette below is obsolete.
+- Old: Canvas `#1b1d24` | Card `#242733` | Diagram `#13151b`
 - Primary Text: `#eef1f7` | Accent Blue: `#6ea8fe` | Green: `#57e389` | Amber: `#f9f06b` | Red: `#ff7b72`
 
 ## 3. Window & Async Rules

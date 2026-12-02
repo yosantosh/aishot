@@ -1,0 +1,13 @@
+//! OS services for AIShot: screen capture, window list, selected text, and global hotkeys.
+//!
+//! Each service sits behind a trait in [`traits`], so the ask pipeline can run with the
+//! [`mock`] implementations in tests on any OS.
+
+pub mod hotkey;
+pub mod mock;
+pub mod screen;
+pub mod selection;
+pub mod traits;
+pub mod windows;
+
+pub use traits::{Platform, PlatformError, ScreenCapture, SelectionReader, WindowLister};

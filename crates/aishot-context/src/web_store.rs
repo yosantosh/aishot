@@ -11,7 +11,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::windows_enum::WindowInfo;
+use aishot_platform::windows::WindowInfo;
 
 pub const MAX_AGE: Duration = Duration::from_secs(90);
 pub const MAX_ITEMS: usize = 12;

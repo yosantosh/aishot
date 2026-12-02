@@ -38,5 +38,14 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - **Reason**: the model knows whether it will write one line or a table before it writes it. Letting it pick a class (not raw pixels) keeps the window correct on every monitor size and DPI, and lets the app keep control of placement.
 - Placement is computed locally by a pure-math solver next to the doubt, never by the LLM: screen geometry is the app's job, and it must take well under 1 ms.
 
+## D11 (2026-12-02) Crate layout and contracts (Phase 3)
+- `aishot-capture` became `aishot-platform`, and the window list moved there from `aishot-context` (`windows.rs`). All OS services now live in one crate behind the traits `ScreenCapture`, `WindowLister`, `SelectionReader`, bundled as `Platform`. `Platform::native()` is used by the app; `Platform::mock(...)` lets the pipeline run in tests on any OS.
+- Dependencies point one way: `aishot-core` (no OS or UI code) <- `aishot-platform` <- `aishot-context` <- `aishot-desktop`, `aishot-cli`.
+- Shared ask types live in `aishot-core::context` (`Trigger`, `AppInfo`, `ContextItem`, `ContextBundle` with a token budget, `AskOptions`). Adaptive window math lives in `aishot-core::layout` (plan E22).
+- User settings are a versioned `config.toml` (`aishot-core::config`): every field has a default, unknown keys are ignored, a newer version is refused instead of overwritten, saves are atomic.
+- Libraries use `thiserror` error types; binaries use one logging setup (`aishot-core::logging`, `AISHOT_LOG`, stderr).
+- `aishot-visual` (streaming parser) is not split out yet; that happens in Phase 15 when the parser is rewritten.
+- Theme: OLED black canvas, white text, layered liquid glass (tint, sheen, rim light, shadow) on floating surfaces only, motion tokens. GPUI cannot refract the backdrop, so glass is drawn in-app; floating windows also use the OS blur (`WindowBackgroundAppearance::Blurred`). Vendored skills: `liquid-glass`, `motion-design`, `frontend-design` (see `.agents/skills/SOURCES.md`).
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.

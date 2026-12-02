@@ -13,10 +13,8 @@ mod visual_renderer;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aishot_capture::hotkey::{CaptureTrigger, RegisteredHotkeys};
-use aishot_capture::screen::{capture_all_monitors, monitor_at_point};
-use aishot_capture::selection::capture_selection;
-use aishot_context::windows_enum;
+use aishot_platform::hotkey::{CaptureTrigger, RegisteredHotkeys};
+use aishot_platform::screen::monitor_at_point;
 use gpui_kit::App;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon as TrayIconImg, TrayIconBuilder};
@@ -89,11 +87,14 @@ fn trigger_capture(
     on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
     cx: &mut App,
 ) {
-    let win = windows_enum::active_window();
+    let win = state.platform.windows.active_window();
     let ctx = state.context.resolve_window_context(win.as_ref());
-    let Ok(monitors) = capture_all_monitors() else {
-        tracing::error!("Screen capture failed");
-        return;
+    let monitors = match state.platform.screen.capture_all() {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::error!("{e}");
+            return;
+        }
     };
     let anchor = win.as_ref().map(|w| {
         (
@@ -117,7 +118,7 @@ fn trigger_selection(
     on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
     cx: &mut App,
 ) {
-    if let Some(sel) = capture_selection() {
+    if let Some(sel) = state.platform.selection.read_selection() {
         let ctx = state
             .context
             .resolve_selection_context(&sel.text, sel.window.as_ref());
@@ -136,9 +137,7 @@ fn trigger_selection(
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    aishot_core::logging::init();
 
     let state = match AppState::init() {
         Ok(s) => s,
@@ -153,6 +152,16 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             apply_aishot_theme(cx);
+            // `System` follows the OS setting once Phase 7 reads it; until then it means full motion.
+            let config =
+                aishot_core::config::Config::load(&aishot_core::config::Config::default_path())
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("{e}; using default settings");
+                        aishot_core::config::Config::default()
+                    });
+            cx.set_reduce_motion(
+                config.ui.motion == aishot_core::config::MotionPreference::Reduced,
+            );
             capture_overlay::register_bindings(cx);
             popup_window::register_bindings(cx);
 

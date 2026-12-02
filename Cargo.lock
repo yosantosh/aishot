@@ -214,21 +214,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aishot-capture"
-version = "0.1.0"
-dependencies = [
- "aishot-context",
- "aishot-core",
- "arboard",
- "global-hotkey",
- "image",
- "tracing",
- "uiautomation",
- "windows-sys 0.59.0",
- "xcap",
-]
-
-[[package]]
 name = "aishot-cli"
 version = "0.1.0"
 dependencies = [
@@ -236,7 +221,6 @@ dependencies = [
  "aishot-core",
  "serde_json",
  "tokio",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -245,6 +229,7 @@ name = "aishot-context"
 version = "0.1.0"
 dependencies = [
  "aishot-core",
+ "aishot-platform",
  "dirs 5.0.1",
  "once_cell",
  "regex",
@@ -254,8 +239,6 @@ dependencies = [
  "tempfile",
  "tracing",
  "uiautomation",
- "windows-sys 0.59.0",
- "xcap",
 ]
 
 [[package]]
@@ -276,8 +259,11 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "tracing-subscriber",
  "which 7.0.3",
  "zip",
 ]
@@ -286,9 +272,9 @@ dependencies = [
 name = "aishot-desktop"
 version = "0.1.0"
 dependencies = [
- "aishot-capture",
  "aishot-context",
  "aishot-core",
+ "aishot-platform",
  "arboard",
  "gpui-kit",
  "image",
@@ -300,9 +286,24 @@ dependencies = [
  "smallvec",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "tray-icon",
  "uuid",
+]
+
+[[package]]
+name = "aishot-platform"
+version = "0.1.0"
+dependencies = [
+ "aishot-core",
+ "arboard",
+ "global-hotkey",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+ "uiautomation",
+ "windows-sys 0.59.0",
+ "xcap",
 ]
 
 [[package]]

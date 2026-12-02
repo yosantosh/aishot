@@ -1,6 +1,6 @@
 //! Grab highlighted text from the focused window (Windows UIA TextPattern + clipboard-preserving fallback).
 
-use aishot_context::windows_enum::{self, WindowInfo};
+use crate::windows::{self, WindowInfo};
 
 #[derive(Debug, Clone, Default)]
 pub struct TextSelectionCapture {
@@ -10,7 +10,7 @@ pub struct TextSelectionCapture {
 
 /// Grab currently highlighted text and foreground window metadata.
 pub fn capture_selection() -> Option<TextSelectionCapture> {
-    let win = windows_enum::active_window();
+    let win = windows::active_window();
 
     #[cfg(target_os = "windows")]
     if let Some(txt) = win_uia_selection().filter(|s| !s.trim().is_empty()) {
