@@ -47,5 +47,9 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - `aishot-visual` (streaming parser) is not split out yet; that happens in Phase 15 when the parser is rewritten.
 - Theme: OLED black canvas, white text, layered liquid glass (tint, sheen, rim light, shadow) on floating surfaces only, motion tokens. GPUI cannot refract the backdrop, so glass is drawn in-app; floating windows also use the OS blur (`WindowBackgroundAppearance::Blurred`). Vendored skills: `liquid-glass`, `motion-design`, `frontend-design` (see `.agents/skills/SOURCES.md`).
 
+## D12 (2026-12-02) Humor (founder idea E23)
+- A preset prompt section lets the model add light humor when the selection is playful, and forbids it for sensitive, serious, or work content. Setting: Off / Auto (default) / More.
+- **Reason**: a quick doubt solver that answers a meme like a textbook feels robotic, but a joke on a medical or grief question is harmful. The model can judge tone from the selection and context, so the rule lives in the prompt, and the eval checks the sensitive cases.
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.

@@ -46,3 +46,6 @@ I did not thought about any security things: we need to design robut security in
 
 New idea (2026-12-02): adaptive answer window size and position.
 The LLM should decide how big the answer window needs to be for its answer. A one-word definition needs a small window; a comparison table, steps or a diagram needs a bigger or wider one. The window should open at the best possible size and at the best possible place, mainly right next to the doubt (the selected text or the screenshot region) without covering it, so the user can read the answer and the doubt together without moving anything.
+
+New idea (2026-12-02): humor.
+Users will sometimes select random or silly things (a meme, a funny sentence, a joke, an odd word) just for fun. AIShot should notice that and answer with suitable, light humor instead of a dry textbook answer. A preset prompt tells the LLM when humor fits and when it doesn't: serious, sad, medical, legal, financial, safety or work email content gets a normal answer with no jokes. Humor should never replace the actual answer; it only adds a light touch where it fits.

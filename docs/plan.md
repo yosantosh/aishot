@@ -34,6 +34,7 @@ AIShot = "AI screenshot": a quick doubt solver that lives across the whole OS.
 | E20 | **Context size: balance accuracy and speed, speed wins ties.** | Phase 14 |
 | E21 | **No OCR.** Images go straight to vision-capable LLMs. | Phase 9 to 14 (L3 = image only) |
 | E22 | **Adaptive answer window**: the LLM decides how big the answer window should be for its answer; the window opens at the best size and best place, mainly right next to the doubt without covering it. | Phase 15 (layout hint), Phase 18 (sizing and placement) |
+| E23 | **Humor**: when the user selects something random or playful, the answer adds suitable light humor; serious or sensitive content never gets jokes. | Phase 14 (preset prompt), Phase 15 (eval), Phase 19 (setting) |
 
 ### Corrections to the founder's assumptions (decided, explained)
 
@@ -228,6 +229,12 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
   - No OCR (E21): images go directly to the model; the planner never transcribes screenshots.
   - Personalization: user profile in Settings (role, language, level, preferred style) and short memory of recent asks (port `daemon/memory.py`, opt-in).
   - Prompt builder: system prompt with intent inference ("decide what the user most likely wants: explain, translate, define, solve, summarize, reply..."), output style instructions, untrusted-data wrapping, redaction pass.
+  - **Humor (E23)**: a preset prompt section that lets the model match the tone of the selection.
+    - **When humor fits**: the selection is playful or random (a meme, a joke, a pun, an odd phrase, a funny screenshot), or the user is clearly asking for fun. The model answers correctly and adds a short, light, kind joke or witty line.
+    - **When it never fits**: grief, illness, medical, legal, financial, safety, conflict, or anything that reads as stressful; work and formal email threads; errors the user is trying to fix. The model gives a plain answer with no jokes.
+    - **Rules**: the answer always comes first and stays correct; at most one or two light lines; no jokes about the user, groups of people, or sensitive topics; no humor in the "Simple" output style unless the selection itself is a joke.
+    - **Setting**: Settings → Output → Humor: `Off`, `Auto` (default, the rules above), `More` (playful tone whenever the content is not sensitive).
+    - **Tests**: prompt golden tests check the humor section is present for `Auto`/`More` and absent for `Off`; the Phase 15 eval adds about 10 playful selections and 10 sensitive ones, and checks that sensitive ones get no jokes.
 - **Deliverables**: `ContextPlanner`, recipes as data (TOML) so they can be tuned without code; "what was sent" view data for the popup.
 - **Acceptance**: golden tests per category (input sources to expected bundle); budget never exceeded; redaction applied.
 
@@ -264,7 +271,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 
 ### Phase 19. Main app window
 - **Goal**: E14, professional main app (screenshot tool and chip are just entry points).
-- **Scope**: sidebar window (like GNOME extension prefs, built with gpui-kit): Home (recent asks, quick ask box), History (screenshot thumbnail per entry, search, filter by app/provider/date, open full screenshot + rendered answer + sent context, delete), Providers & Models (API keys, CLI detection/auth, default model, effort), Output (default style, theme, font size), Context sources (toggle each layer/enricher, budgets, per-category recipes, browser extension install, mail sources), Privacy & Security (denylist, redaction rules, history retention, incognito ask, clear data), Shortcuts, Startup & Updates, About. First-run onboarding: pick provider, enter key, set hotkeys, permissions, test ask.
+- **Scope**: sidebar window (like GNOME extension prefs, built with gpui-kit): Home (recent asks, quick ask box), History (screenshot thumbnail per entry, search, filter by app/provider/date, open full screenshot + rendered answer + sent context, delete), Providers & Models (API keys, CLI detection/auth, default model, effort), Output (default style, humor Off/Auto/More, theme, font size), Context sources (toggle each layer/enricher, budgets, per-category recipes, browser extension install, mail sources), Privacy & Security (denylist, redaction rules, history retention, incognito ask, clear data), Shortcuts, Startup & Updates, About. First-run onboarding: pick provider, enter key, set hotkeys, permissions, test ask.
 - **Deliverables**: main window, onboarding flow.
 - **Acceptance**: every setting persists and takes effect without restart; keyboard navigable; follows `gpui-kit-design-guides` review.
 
