@@ -62,6 +62,37 @@ pub const FORBIDDEN_FLAGS: &[&str] = &[
     "workspace-write",
 ];
 
+/// The OpenCode agent AIShot runs as.
+pub const OPENCODE_AGENT: &str = "aishot";
+
+/// Project config written to the CLI scratch dir. OpenCode appends agent rules after global and
+/// project rules and the last match wins, so this deny-all is final: no shell, file reads,
+/// edits, web access, MCP tools, subagents, or Code Mode.
+pub const OPENCODE_CONFIG: &str = r#"{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "aishot": {
+      "mode": "primary",
+      "description": "AIShot answers from the context it is given. No tools.",
+      "permissions": [{ "action": "*", "resource": "*", "effect": "deny" }]
+    }
+  }
+}
+"#;
+
+/// The empty working dir agent CLIs run in, with AIShot's tool restrictions written into it.
+pub fn prepare_scratch_dir() -> PathBuf {
+    let scratch = std::env::temp_dir().join("aishot-cli");
+    let _ = std::fs::create_dir_all(&scratch);
+    let cfg = scratch.join("opencode.json");
+    if std::fs::read_to_string(&cfg).ok().as_deref() != Some(OPENCODE_CONFIG) {
+        if let Err(e) = std::fs::write(&cfg, OPENCODE_CONFIG) {
+            tracing::warn!("couldn't write the OpenCode restriction config: {e}");
+        }
+    }
+    scratch
+}
+
 /// True if `arg` is a forbidden flag, either alone or as `--flag=value` / `value` form.
 #[cfg_attr(not(test), allow(dead_code))]
 fn is_forbidden(arg: &str) -> bool {
@@ -238,7 +269,13 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
             (a, Some(payload))
         }
         CliId::OpenCode => {
-            push(&mut a, &["run", "--format", "json"]);
+            // OpenCode's default `build` agent may run shell commands and read any file. AIShot
+            // runs its own `aishot` agent (defined in the scratch dir's `opencode.json`, see
+            // `OPENCODE_CONFIG`) that denies every tool. Attachments still reach the model.
+            push(
+                &mut a,
+                &["run", "--format", "json", "--agent", OPENCODE_AGENT],
+            );
             if !req.model.is_empty() {
                 push(&mut a, &["--model", &req.model]);
             }
@@ -364,9 +401,9 @@ impl Provider for CliProvider {
         });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        // Agent CLIs pick their workspace from the cwd; use an empty scratch dir
-        let scratch = std::env::temp_dir().join("aishot-cli");
-        let _ = std::fs::create_dir_all(&scratch);
+        // Agent CLIs pick their workspace and project config from the cwd: an empty scratch
+        // dir holding AIShot's no-tools agent config.
+        let scratch = prepare_scratch_dir();
         cmd.current_dir(&scratch);
 
         let t0 = Instant::now();
@@ -563,6 +600,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn opencode_always_runs_the_no_tools_agent() {
+        for resume in ["", "ses_1"] {
+            let mut r = req("opencode/big-pickle");
+            r.resume_id = resume.into();
+            let (a, _) = build_invocation(CliId::OpenCode, &r);
+            let agent = a.iter().position(|x| x == "--agent").expect("--agent");
+            assert_eq!(a[agent + 1], OPENCODE_AGENT);
+            assert!(!a.iter().any(|x| x == "--auto"), "--auto approves tools");
+        }
+        // The agent's rules deny every tool, and nothing re-allows one.
+        let cfg: serde_json::Value = serde_json::from_str(OPENCODE_CONFIG).unwrap();
+        let rules = cfg["agents"][OPENCODE_AGENT]["permissions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            rules.last().unwrap(),
+            &json!({"action": "*", "resource": "*", "effect": "deny"})
+        );
+        assert!(rules.iter().all(|r| r["effect"] == "deny"));
+    }
+
+    #[test]
+    fn scratch_dir_holds_the_restriction_config() {
+        let dir = prepare_scratch_dir();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("opencode.json")).unwrap(),
+            OPENCODE_CONFIG
+        );
     }
 
     #[test]

@@ -116,13 +116,25 @@ fn codex() -> Vec<ModelInfo> {
 }
 
 async fn antigravity(bin: &Path) -> Vec<ModelInfo> {
-    let re = Regex::new(r"^([A-Za-z0-9._:-]+)\s{2,}(.+)$").unwrap();
-    lines_of(bin, &["models"])
-        .await
-        .into_iter()
-        .filter(|l| !l.to_lowercase().starts_with("fetching"))
-        .filter_map(|l| re.captures(&l).map(|c| ModelInfo::new(&c[1], c[2].trim())))
-        .collect()
+    parse_antigravity(&lines_of(bin, &["models"]).await)
+}
+
+/// `agy models` prints `id<TAB>Display name` per line (older builds padded with spaces), after a
+/// "Fetching available models..." line on stderr.
+fn parse_antigravity(lines: &[String]) -> Vec<ModelInfo> {
+    let re = Regex::new(r"^([A-Za-z0-9._:-]+)(?:\t+|\s{2,})(.+)$").unwrap();
+    let mut out: Vec<ModelInfo> = Vec::new();
+    for l in lines {
+        if l.to_lowercase().starts_with("fetching") {
+            continue;
+        }
+        if let Some(c) = re.captures(l) {
+            if !out.iter().any(|m| m.id == c[1]) {
+                out.push(ModelInfo::new(&c[1], c[2].trim()));
+            }
+        }
+    }
+    out
 }
 
 async fn grok(bin: &Path) -> Vec<ModelInfo> {
@@ -142,4 +154,45 @@ async fn grok(bin: &Path) -> Vec<ModelInfo> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(raw: &str) -> Vec<String> {
+        raw.lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn antigravity_models_are_parsed_from_tab_separated_output() {
+        // Real `agy models` output on Windows (Dec 2026).
+        let out = "Fetching available models...\n\
+                   gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n\
+                   gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n\
+                   gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n\
+                   gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n";
+        let models = parse_antigravity(&lines(out));
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "gemini-4-hydrogen-high",
+                "gemini-4-hydrogen-xhigh",
+                "gemini-4-hydrogen-medium",
+                "gemini-4-hydrogen-low"
+            ]
+        );
+        assert_eq!(models[0].name, "Gemini 4 Hydrogen (High)");
+    }
+
+    #[test]
+    fn antigravity_space_padded_output_still_parses() {
+        let models = parse_antigravity(&lines("gemini-3-pro    Gemini 3 Pro\n"));
+        assert_eq!(models[0].id, "gemini-3-pro");
+        assert_eq!(models[0].name, "Gemini 3 Pro");
+    }
 }

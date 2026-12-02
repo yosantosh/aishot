@@ -4,6 +4,7 @@ mod app_state;
 mod capture_overlay;
 mod history_window;
 mod popup_window;
+mod selection_chip;
 mod settings_window;
 mod svg_render;
 mod theme;
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use aishot_platform::hotkey::{CaptureTrigger, RegisteredHotkeys};
 use aishot_platform::screen::monitor_at_point;
+use aishot_platform::selection_watch::{SelectionWatcher, WatchEvent};
 use gpui_kit::App;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon as TrayIconImg, TrayIconBuilder};
@@ -89,6 +91,7 @@ fn trigger_capture(
     on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
     cx: &mut App,
 ) {
+    state.begin_capture();
     let st = Arc::clone(&state);
     let t0 = std::time::Instant::now();
     let task = cx.background_executor().spawn(async move {
@@ -104,6 +107,7 @@ fn trigger_capture(
         let overlays = match overlays {
             Ok(o) => o,
             Err(e) => {
+                state.end_capture();
                 tracing::error!("{e}");
                 return;
             }
@@ -202,6 +206,92 @@ fn trigger_quick_ask(
     .detach();
 }
 
+/// True for AIShot's own windows: selecting text in our popup must not open another chip.
+fn is_own_window(win: &aishot_platform::windows::WindowInfo) -> bool {
+    win.pid == std::process::id()
+}
+
+/// After a release that looked like a selection (drag or double/triple click), read the
+/// selection off the UI thread and show the chip near the pointer. Skips the capture overlay,
+/// AIShot's own windows, protected apps, and apps the user turned off. Context is resolved
+/// later, only if the chip is clicked.
+#[allow(clippy::too_many_arguments)]
+fn maybe_show_selection_chip(
+    state: Arc<AppState>,
+    x: i32,
+    y: i32,
+    allow_clipboard: bool,
+    on_hist: Arc<dyn Fn(&mut App) + Send + Sync>,
+    on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
+    cx: &mut App,
+) {
+    let settings = state.selection_snapshot();
+    if !settings.chip_enabled || state.capture_recent(Duration::from_millis(500)) {
+        return;
+    }
+    let generation = selection_chip::begin_request();
+    let delay = Duration::from_millis(settings.delay_ms);
+    let timeout = settings.timeout_ms;
+    let t0 = std::time::Instant::now();
+    let st = Arc::clone(&state);
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        if !delay.is_zero() {
+            executor.timer(delay).await;
+        }
+        let read = executor.spawn(async move {
+            let Some(win) = st.platform.windows.active_window() else {
+                tracing::debug!("chip skipped: no active window");
+                return None;
+            };
+            if is_own_window(&win) {
+                return None;
+            }
+            if settings.app_disabled(&win.app, &win.title) {
+                tracing::debug!(app = %win.app, "chip skipped: turned off for this app");
+                return None;
+            }
+            // Protected apps and password fields are rejected inside the reader.
+            let Some(selection) = st
+                .platform
+                .selection
+                .read_selection_for_watch(allow_clipboard)
+            else {
+                tracing::debug!(app = %win.app, allow_clipboard, "chip skipped: no selection read");
+                return None;
+            };
+            let text = selection.text.trim().to_string();
+            if text.is_empty() {
+                tracing::debug!(app = %win.app, "chip skipped: empty selection");
+                return None;
+            }
+            let Some(placement) = selection_chip::place_at(x, y) else {
+                tracing::debug!(x, y, "chip skipped: no monitor at the release point");
+                return None;
+            };
+            Some((text, selection.window.or(Some(win)), placement))
+        });
+        let Some((text, window_info, placement)) = read.await else {
+            return;
+        };
+        tracing::debug!(ms = t0.elapsed().as_millis() as u64, "selection chip ready");
+        cx.update(|cx| {
+            selection_chip::open(
+                generation,
+                state,
+                text,
+                window_info,
+                placement,
+                timeout,
+                on_hist,
+                on_sett,
+                cx,
+            );
+        });
+    })
+    .detach();
+}
+
 /// `system` follows the OS setting; `reduced` / `full` override it.
 fn reduce_motion(pref: aishot_core::config::MotionPreference) -> bool {
     use aishot_core::config::MotionPreference;
@@ -284,6 +374,14 @@ fn main() {
             }
             capture_overlay::register_bindings(cx);
             popup_window::register_bindings(cx);
+
+            // A low-level mouse hook drives the "Ask AI" chip (Phase 8). It is optional: on a
+            // platform without a hook, or when macOS denies Accessibility, the rest of AIShot
+            // still works.
+            let watcher = SelectionWatcher::start();
+            if watcher.is_none() {
+                tracing::warn!("the selection chip is unavailable on this platform");
+            }
 
             let state_hist = Arc::clone(&state);
             let state_sett = Arc::clone(&state);
@@ -379,6 +477,51 @@ fn main() {
                             } else if ev.id == ids.quit {
                                 cx.update(|cx| cx.quit());
                                 return;
+                            }
+                        }
+                    }
+
+                    if let Some(ref watcher) = watcher {
+                        while let Some(event) = watcher.try_recv() {
+                            match event {
+                                // Any press away from the chip closes it and cancels a
+                                // selection read still in flight.
+                                WatchEvent::MouseDown { x, y } => {
+                                    if !selection_chip::contains_point(x, y) {
+                                        cx.update(selection_chip::dismiss);
+                                    }
+                                }
+                                WatchEvent::MouseUp {
+                                    x, y, text_cursor, ..
+                                } => {
+                                    if !event.is_selection_gesture()
+                                        || selection_chip::contains_point(x, y)
+                                    {
+                                        continue;
+                                    }
+                                    // UI Automation is tried first. The copy fallback runs after
+                                    // any drag (apps like Brave and Chrome don't report their
+                                    // selection to UI Automation, and their cursor isn't always
+                                    // the system I-beam), and after a double click only over
+                                    // text, since double clicks also open files and links.
+                                    // Copying with nothing selected changes nothing: the
+                                    // clipboard counter shows no copy happened.
+                                    let allow_clipboard = match event {
+                                        WatchEvent::MouseUp { drag, .. } => drag || text_cursor,
+                                        WatchEvent::MouseDown { .. } => false,
+                                    };
+                                    cx.update(|cx| {
+                                        maybe_show_selection_chip(
+                                            Arc::clone(&state_loop),
+                                            x,
+                                            y,
+                                            allow_clipboard,
+                                            Arc::clone(&hist_loop),
+                                            Arc::clone(&sett_loop),
+                                            cx,
+                                        );
+                                    });
+                                }
                             }
                         }
                     }

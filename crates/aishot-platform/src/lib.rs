@@ -4,6 +4,7 @@
 //! [`mock`] implementations in tests on any OS.
 
 pub mod autostart;
+pub mod clipboard;
 pub mod hotkey;
 pub mod instance;
 pub mod mock;
@@ -12,6 +13,7 @@ pub mod permissions;
 pub mod printscreen;
 pub mod screen;
 pub mod selection;
+pub mod selection_watch;
 pub mod traits;
 pub mod windows;
 

@@ -110,14 +110,16 @@ pub fn capture_all() -> CaptureSet {
                 let name = m.name().unwrap_or_default();
                 let img = m.capture_image().map_err(|e| format!("{name}: {e}"))?;
                 let (width, height) = img.dimensions();
+                let scale_factor = m.scale_factor().unwrap_or(1.0);
+                let (x, y) = to_physical(m.x().unwrap_or(0), m.y().unwrap_or(0), scale_factor);
                 Ok(CapturedMonitor {
                     id: m.id().unwrap_or(0),
                     name,
-                    x: m.x().unwrap_or(0),
-                    y: m.y().unwrap_or(0),
+                    x,
+                    y,
                     width,
                     height,
-                    scale_factor: m.scale_factor().unwrap_or(1.0),
+                    scale_factor,
                     is_primary: m.is_primary().unwrap_or(false),
                     rgba: Arc::new(img.into_raw()),
                 })
@@ -136,6 +138,125 @@ pub fn capture_all() -> CaptureSet {
     set.monitors.sort_by_key(|m| (!m.is_primary, m.x, m.y));
     set.elapsed = t0.elapsed();
     set
+}
+
+/// Monitor geometry without capturing its pixels, for placing small windows near a point.
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f32,
+}
+
+impl MonitorPlacement {
+    pub fn scale(&self) -> f32 {
+        if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        }
+    }
+
+    pub fn logical_bounds(&self) -> (f32, f32, f32, f32) {
+        let s = self.scale();
+        (
+            self.x as f32 / s,
+            self.y as f32 / s,
+            self.width as f32 / s,
+            self.height as f32 / s,
+        )
+    }
+
+    pub fn contains_physical(&self, px: i32, py: i32) -> bool {
+        px >= self.x
+            && py >= self.y
+            && i64::from(px) < i64::from(self.x) + i64::from(self.width)
+            && i64::from(py) < i64::from(self.y) + i64::from(self.height)
+    }
+}
+
+/// Point units the OS uses for global mouse positions: physical pixels on Windows, logical
+/// points on macOS.
+pub const POINTS_ARE_LOGICAL: bool = cfg!(target_os = "macos");
+
+/// `xcap` reports monitor position and size in points on macOS and in physical pixels
+/// elsewhere. Everything in this module is physical, so convert on macOS.
+fn to_physical(x: i32, y: i32, scale: f32) -> (i32, i32) {
+    if POINTS_ARE_LOGICAL && scale.is_finite() && scale > 0.0 {
+        (
+            (x as f32 * scale).round() as i32,
+            (y as f32 * scale).round() as i32,
+        )
+    } else {
+        (x, y)
+    }
+}
+
+/// The monitor containing a point in the OS's native mouse units, falling back to primary,
+/// then first. Pure, so mixed-DPI layouts are tested.
+pub fn placement_at_point(
+    monitors: &[(MonitorPlacement, bool)],
+    x: i32,
+    y: i32,
+    logical: bool,
+) -> Option<MonitorPlacement> {
+    let contains = |m: &MonitorPlacement| {
+        if logical {
+            let (lx, ly, lw, lh) = m.logical_bounds();
+            let (fx, fy) = (x as f32, y as f32);
+            fx >= lx && fy >= ly && fx < lx + lw && fy < ly + lh
+        } else {
+            m.contains_physical(x, y)
+        }
+    };
+    monitors
+        .iter()
+        .find(|(m, _)| contains(m))
+        .or_else(|| monitors.iter().find(|(_, primary)| *primary))
+        .or_else(|| monitors.first())
+        .map(|(m, _)| *m)
+}
+
+/// Geometry of the monitor under a mouse point, without taking a screenshot. The monitor list
+/// is cached for a few seconds: enumerating displays on every mouse-up would cost several ms.
+pub fn monitor_info_at_point(x: i32, y: i32) -> Option<MonitorPlacement> {
+    use std::sync::Mutex;
+    type Cache = Option<(Instant, Vec<(MonitorPlacement, bool)>)>;
+    static CACHE: Mutex<Cache> = Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(5);
+
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let fresh = cache.as_ref().is_some_and(|(t, _)| t.elapsed() < TTL);
+    if !fresh {
+        let monitors = xcap::Monitor::all().ok()?;
+        let list = monitors
+            .iter()
+            .map(|m| {
+                let scale = m.scale_factor().unwrap_or(1.0);
+                let (x, y) = to_physical(m.x().unwrap_or(0), m.y().unwrap_or(0), scale);
+                let (width, height) = to_physical(
+                    m.width().unwrap_or(0) as i32,
+                    m.height().unwrap_or(0) as i32,
+                    scale,
+                );
+                (
+                    MonitorPlacement {
+                        x,
+                        y,
+                        width: width.max(0) as u32,
+                        height: height.max(0) as u32,
+                        scale_factor: scale,
+                    },
+                    m.is_primary().unwrap_or(false),
+                )
+            })
+            .collect();
+        *cache = Some((Instant::now(), list));
+    }
+    let (_, list) = cache.as_ref()?;
+    placement_at_point(list, x, y, POINTS_ARE_LOGICAL)
 }
 
 /// The monitor containing physical point `(px, py)`, falling back to primary, then first.
@@ -301,6 +422,55 @@ mod tests {
         assert_eq!((c.x, c.y), (0, 0));
         assert!(c.x + c.width <= 1000 && c.y + c.height <= 800);
         assert_eq!(logical_to_pixel(&m, 10_000.0, -5.0), (999, 0));
+    }
+
+    #[test]
+    fn monitor_placement_uses_its_own_scale() {
+        let m = MonitorPlacement {
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            scale_factor: 2.0,
+        };
+        assert_eq!(m.logical_bounds(), (960.0, 0.0, 1920.0, 1080.0));
+        assert!(m.contains_physical(1920, 0));
+        assert!(m.contains_physical(5759, 2159));
+        assert!(!m.contains_physical(5760, 0));
+        assert!(!m.contains_physical(1919, 0));
+    }
+
+    #[test]
+    fn placement_lookup_in_physical_and_logical_units() {
+        let left = MonitorPlacement {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+        };
+        let right = MonitorPlacement {
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            scale_factor: 2.0,
+        };
+        let list = [(left, true), (right, false)];
+        // Physical (Windows): x = 3000 is on the 4K monitor.
+        assert_eq!(placement_at_point(&list, 3000, 100, false).unwrap().x, 1920);
+        assert_eq!(placement_at_point(&list, 100, 100, false).unwrap().x, 0);
+
+        // Logical (macOS): a 4K Retina display right of a 1920-point display starts at
+        // 1920 points = 3840 physical, and spans 1920..3840 points.
+        let mac_right = MonitorPlacement { x: 3840, ..right };
+        let mac = [(left, true), (mac_right, false)];
+        assert_eq!(placement_at_point(&mac, 2000, 100, true).unwrap().x, 3840);
+        assert_eq!(placement_at_point(&mac, 1000, 100, true).unwrap().x, 0);
+
+        // Off every monitor: primary.
+        assert_eq!(placement_at_point(&list, -500, -500, false).unwrap().x, 0);
+        assert!(placement_at_point(&[], 0, 0, false).is_none());
     }
 
     #[test]

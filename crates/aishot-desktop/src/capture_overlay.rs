@@ -167,6 +167,9 @@ impl CaptureOverlay {
                 }
             }
         }
+        if group.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            state.end_capture();
+        }
     }
 
     fn current_logical_rect(&self) -> Option<(f32, f32, f32, f32)> {
@@ -180,6 +183,7 @@ impl CaptureOverlay {
     /// left the overlay stuck on screen after mouse-up. The other monitors' overlays are closed
     /// right after this handler returns.
     fn close_all(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.end_capture();
         window.remove_window();
         let group = Arc::clone(&self.group);
         cx.defer(move |cx| close_group(&group, cx));
@@ -194,6 +198,7 @@ impl CaptureOverlay {
         if self.finished {
             return;
         }
+        self.state.end_capture();
         let (crop_rect, single_click_pt, anchor) = if whole_screen {
             (None, None, Some((40.0, 40.0)))
         } else if let Some((lx, ly, lw, lh)) = self.current_logical_rect() {
@@ -292,6 +297,9 @@ impl CaptureOverlay {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         if models.is_empty() {
+            // Not loaded yet (or it failed): ask the provider again.
+            self.state
+                .refresh_models_for(self.state.prefs_snapshot().active_provider);
             return;
         }
         let prefs = self.state.prefs_snapshot();
@@ -300,8 +308,7 @@ impl CaptureOverlay {
             .position(|m| m.id == prefs.active_model)
             .unwrap_or(0);
         let next = &models[(idx + 1) % models.len()];
-        self.state
-            .set_provider_model(prefs.active_provider, next.id.clone());
+        self.state.set_model(next.id.clone());
         cx.notify();
     }
 }

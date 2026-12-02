@@ -18,17 +18,21 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions,
 };
 
-use crate::app_state::AppState;
+use crate::app_state::{AppState, ModelsStatus};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CANVAS, BG_CARD, BORDER_SUBTLE,
     TEXT_MUTED, TEXT_PRIMARY,
 };
+
+/// Delays offered for the selection chip, in ms after mouse-up.
+const CHIP_DELAYS_MS: [u64; 4] = [0, 40, 100, 250];
 
 pub struct SettingsWindow {
     state: Arc<AppState>,
     rows: Vec<ProviderRow>,
     selected_preset_idx: usize,
     api_key_input: Entity<InputState>,
+    chip_apps_input: Entity<InputState>,
     status_note: SharedString,
 }
 
@@ -48,6 +52,12 @@ impl SettingsWindow {
 
     fn new(state: Arc<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let api_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("Paste API key…"));
+        let disabled_apps = state.selection_snapshot().disabled_apps.join(", ");
+        let chip_apps_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("App names or window titles, comma separated (e.g. code, My Bank)")
+                .default_value(disabled_apps)
+        });
         let rows = state
             .cached_providers
             .lock()
@@ -58,9 +68,14 @@ impl SettingsWindow {
             rows,
             selected_preset_idx: 0,
             api_key_input,
+            chip_apps_input,
             status_note: "".into(),
         };
         view.refresh_rows(cx);
+        // Always ask the active provider for its current model list when Settings opens.
+        view.state
+            .refresh_models_for(view.state.prefs_snapshot().active_provider);
+        view.watch_models(cx);
         view
     }
 
@@ -118,6 +133,28 @@ impl SettingsWindow {
         .detach();
     }
 
+    fn update_chip(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut aishot_core::config::SelectionSettings),
+    ) {
+        let mut settings = self.state.selection_snapshot();
+        change(&mut settings);
+        self.state.save_selection_settings(settings);
+        cx.notify();
+    }
+
+    fn save_chip_apps(&mut self, cx: &mut Context<Self>) {
+        let apps = parse_app_list(&self.chip_apps_input.read(cx).value());
+        let count = apps.len();
+        self.update_chip(cx, |s| s.disabled_apps = apps);
+        self.status_note = match count {
+            0 => "The Ask AI chip is on in every app.".into(),
+            1 => "The Ask AI chip is off in 1 app.".into(),
+            n => format!("The Ask AI chip is off in {n} apps.").into(),
+        };
+    }
+
     fn save_api_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preset = &PRESETS[self.selected_preset_idx % PRESETS.len()];
         let key = self.api_key_input.read(cx).value().trim().to_string();
@@ -136,6 +173,178 @@ impl SettingsWindow {
         }
         cx.notify();
     }
+}
+
+impl SettingsWindow {
+    /// Redraw until the active provider's model list has loaded (or failed).
+    fn watch_models(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..60 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let Ok(done) = this.update(cx, |view, cx| {
+                    cx.notify();
+                    view.state.models_status() != ModelsStatus::Loading
+                }) else {
+                    return;
+                };
+                if done {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The active provider's own models, as it reports them.
+    fn render_model_picker(
+        &self,
+        prefs: &crate::app_state::AppPreferences,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let models = self
+            .state
+            .cached_models
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let status = self.state.models_status();
+        let mut list = h_flex().gap_1().flex_wrap();
+        for m in &models {
+            let id = m.id.clone();
+            let label = if m.name.is_empty() { &m.id } else { &m.name };
+            list = list.child(
+                Button::new(SharedString::from(format!("model-{}", m.id)))
+                    .xsmall()
+                    .selected(m.id == prefs.active_model)
+                    .label(SharedString::from(label.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.set_model(id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        let note: Option<SharedString> = match (&status, models.is_empty()) {
+            (ModelsStatus::Loading, _) => {
+                Some(format!("Asking {} for its models…", prefs.active_provider).into())
+            }
+            (ModelsStatus::Failed(msg), _) => Some(format!("Couldn't list models: {msg}").into()),
+            (ModelsStatus::Loaded, true) => Some("This provider reported no models.".into()),
+            (ModelsStatus::Loaded, false) => None,
+        };
+        v_flex()
+            .gap_1p5()
+            .p_2p5()
+            .ml_4()
+            .rounded(px(8.0))
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("Model"),
+                    )
+                    .child(
+                        Button::new("models-refresh")
+                            .ghost()
+                            .xsmall()
+                            .label("Refresh models")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let pid = this.state.prefs_snapshot().active_provider;
+                                this.state.refresh_models_for(pid);
+                                this.watch_models(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(note, |el, note| {
+                el.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(note))
+            })
+            .child(list)
+    }
+
+    fn render_chip_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = self.state.selection_snapshot();
+        let mut delays = h_flex().gap_1().items_center().child(
+            div()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .mr_1()
+                .child("Delay after selecting"),
+        );
+        for ms in CHIP_DELAYS_MS {
+            delays = delays.child(
+                Button::new(SharedString::from(format!("chip-delay-{ms}")))
+                    .xsmall()
+                    .selected(chip.delay_ms == ms)
+                    .label(if ms == 0 {
+                        "None".to_string()
+                    } else {
+                        format!("{ms} ms")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_chip(cx, |s| s.delay_ms = ms);
+                    })),
+            );
+        }
+
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(8.0))
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .child(
+                Switch::new("chip-enabled")
+                    .checked(chip.chip_enabled)
+                    .label("Show \"Ask AI\" after selecting text")
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.update_chip(cx, |s| s.chip_enabled = on);
+                    })),
+            )
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                "Never shown in password fields, password managers, or private \
+                         browsing windows.",
+            ))
+            .child(delays)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Turn the chip off in these apps"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.chip_apps_input)))
+                    .child(
+                        Button::new("chip-apps-save")
+                            .small()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save_chip_apps(cx))),
+                    ),
+            )
+    }
+}
+
+/// Split the "apps where the chip is off" field: commas or new lines, trimmed, no blanks or
+/// case-insensitive duplicates.
+fn parse_app_list(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in raw.split([',', '\n']).map(str::trim) {
+        if !entry.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(entry)) {
+            out.push(entry.to_string());
+        }
+    }
+    out
 }
 
 impl Render for SettingsWindow {
@@ -236,11 +445,15 @@ impl Render for SettingsWindow {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.state
                                             .set_provider_model(row_id.clone(), row_model.clone());
+                                        this.watch_models(cx);
                                         cx.notify();
                                     })),
                             ),
                     ),
             );
+            if is_default {
+                provider_list = provider_list.child(self.render_model_picker(&prefs, cx));
+            }
         }
 
         v_flex()
@@ -297,6 +510,7 @@ impl Render for SettingsWindow {
                             })),
                     ),
             )
+            .child(self.render_chip_section(cx))
             .child(
                 v_flex()
                     .gap_2()
@@ -351,5 +565,19 @@ impl Render for SettingsWindow {
                     .overflow_y_scroll()
                     .child(provider_list),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_app_list;
+
+    #[test]
+    fn app_list_is_trimmed_and_deduplicated() {
+        assert_eq!(
+            parse_app_list(" code, My Bank ,,\nCODE\n  notepad.exe "),
+            vec!["code", "My Bank", "notepad.exe"]
+        );
+        assert!(parse_app_list("  , \n ").is_empty());
     }
 }

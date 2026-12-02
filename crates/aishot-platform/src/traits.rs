@@ -35,6 +35,13 @@ pub trait WindowLister: Send + Sync {
 /// Reads the text the user has selected in the focused app.
 pub trait SelectionReader: Send + Sync {
     fn read_selection(&self) -> Option<TextSelectionCapture>;
+
+    /// Watcher variant: the clipboard fallback is only allowed when the release looked like a
+    /// text selection. Platforms without a separate path fall back to `read_selection`.
+    fn read_selection_for_watch(&self, allow_clipboard: bool) -> Option<TextSelectionCapture> {
+        let _ = allow_clipboard;
+        self.read_selection()
+    }
 }
 
 /// The set of OS services one AIShot process uses.
@@ -92,5 +99,9 @@ struct NativeSelection;
 impl SelectionReader for NativeSelection {
     fn read_selection(&self) -> Option<TextSelectionCapture> {
         capture_selection()
+    }
+
+    fn read_selection_for_watch(&self, allow_clipboard: bool) -> Option<TextSelectionCapture> {
+        crate::selection::capture_selection_for_watch(allow_clipboard)
     }
 }

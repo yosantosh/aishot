@@ -164,6 +164,59 @@ impl Default for UiSettings {
     }
 }
 
+/// The tiny "Ask AI" chip that appears after a text selection (plan E1, Phase 8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelectionSettings {
+    pub chip_enabled: bool,
+    /// Wait after mouse-up before reading the selection, so the app has finished highlighting.
+    pub delay_ms: u64,
+    /// How long the chip stays on screen without a click.
+    pub timeout_ms: u64,
+    /// App names or window-title fragments where the chip never appears.
+    pub disabled_apps: Vec<String>,
+}
+
+impl Default for SelectionSettings {
+    fn default() -> Self {
+        Self {
+            chip_enabled: true,
+            delay_ms: 40,
+            timeout_ms: 4_000,
+            disabled_apps: Vec::new(),
+        }
+    }
+}
+
+impl SelectionSettings {
+    /// True when the user turned the chip off for this app. Entries match the executable name
+    /// (with or without `.exe`) or any part of the window title, case-insensitively.
+    pub fn app_disabled(&self, app: &str, title: &str) -> bool {
+        let app = normalize_app(app);
+        let title = title.to_lowercase();
+        self.disabled_apps.iter().any(|entry| {
+            let entry = entry.trim().to_lowercase();
+            if entry.is_empty() {
+                return false;
+            }
+            normalize_app(&entry) == app || title.contains(&entry)
+        })
+    }
+}
+
+fn normalize_app(name: &str) -> String {
+    let base = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_lowercase();
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".app"))
+        .unwrap_or(&base)
+        .to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrivacySettings {
@@ -194,6 +247,7 @@ pub struct Config {
     pub output: OutputSettings,
     pub context: ContextSettings,
     pub ui: UiSettings,
+    pub selection: SelectionSettings,
     pub privacy: PrivacySettings,
 }
 
@@ -205,6 +259,7 @@ impl Default for Config {
             output: OutputSettings::default(),
             context: ContextSettings::default(),
             ui: UiSettings::default(),
+            selection: SelectionSettings::default(),
             privacy: PrivacySettings::default(),
         }
     }
@@ -297,6 +352,23 @@ mod tests {
         assert_eq!(cfg.output.style, OutputStyle::Simple);
         assert!(cfg.output.adaptive_window);
         assert_eq!(cfg.providers, ProviderSettings::default());
+    }
+
+    #[test]
+    fn selection_chip_defaults_and_per_app_off() {
+        let s = SelectionSettings::default();
+        assert!(s.chip_enabled);
+        assert_eq!(s.delay_ms, 40);
+        assert!(!s.app_disabled("notepad.exe", "notes.txt - Notepad"));
+
+        let s = SelectionSettings {
+            disabled_apps: vec!["Code".into(), "My Bank".into()],
+            ..Default::default()
+        };
+        assert!(s.app_disabled(r"C:\Apps\Code.exe", "main.rs - Visual Studio Code"));
+        assert!(s.app_disabled("chrome", "My Bank - Google Chrome"));
+        assert!(!s.app_disabled("chrome", "Rust docs - Google Chrome"));
+        assert!(!s.app_disabled("notepad", "notes.txt - Notepad"));
     }
 
     #[test]
