@@ -5,6 +5,7 @@
   "description": "Gives AIShot the page text around your selection so answers about web pages have full context.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvPvgVeFr0l8Y5PbRxI7681DuAf3O0TCRdYwBc5n4cnsrOxUOMljMMfG6C85LL74DQCko5iw7Ji5vaBiMbKCVIGkgo/6M15zE86fjvfiZfK6humliZuM+/PPsKrg0LuUiarna0pmYvkYimgwd5IloiM5+1knSZMUET799D42bKBel3nR2KU4vTAzyMNZWs8PKRU9BDnhT5ygnsr7spjJ4Ny7KiMkbJ1eewiEdZVE5QDd03n8sO5IbIE/Bf2IB7OvMkkT4le4Gt44qmzazv54OMvdpudWJvBvSM9+Q5Dw+LsQLXfnKvlqvL/nQo9Cj9UBWk4Ums+rJHae5J90T4nDIYwIDAQAB",
   "permissions": ["nativeMessaging"],
+  "incognito": "not_allowed",
   "background": {"service_worker": "background.js"},
   "content_scripts": [
     {

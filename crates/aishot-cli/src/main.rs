@@ -1,10 +1,10 @@
 //! Command-line & Chrome Native Messaging front end to AIShot core.
 
 use std::io::{self, BufReader, BufWriter, Write};
-use std::net::TcpStream;
 use std::sync::Arc;
 
-use aishot_context::web_store::{read_native_message, write_native_message, NATIVE_IPC_ADDR};
+use aishot_context::ipc;
+use aishot_context::web_store::{caller_is_allowed, read_native_message, write_native_message};
 use aishot_core::db::Db;
 use aishot_core::engine::Engine;
 use aishot_core::providers::{Cancel, TurnEvent, TurnRequest};
@@ -17,7 +17,7 @@ async fn main() {
     if args.first().map(String::as_str) == Some("--native-host")
         || args.iter().any(|a| a.starts_with("chrome-extension://"))
     {
-        run_native_host();
+        run_native_host(&args);
         return;
     }
 
@@ -99,17 +99,23 @@ async fn main() {
     }
 }
 
-fn run_native_host() {
+/// Browser native-messaging host: forwards page context from our extension to the desktop app.
+/// Refuses to run for any other extension.
+fn run_native_host(args: &[String]) {
+    if !caller_is_allowed(args) {
+        eprintln!("AIShot native host: caller is not the AIShot extension; exiting.");
+        std::process::exit(3);
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
+    let data_dir = aishot_core::db::data_dir();
     while let Ok(Some(msg)) = read_native_message(&mut reader) {
-        let ok = if let Ok(mut stream) = TcpStream::connect(NATIVE_IPC_ADDR) {
-            serde_json::to_writer(&mut stream, &msg).is_ok()
-        } else {
-            false
-        };
+        // Re-read each time: the desktop app writes a new port and token on every start.
+        let ok = ipc::read_info(&data_dir)
+            .and_then(|info| ipc::send(&info, &msg))
+            .is_ok();
         if write_native_message(&mut writer, ok).is_err() {
             break;
         }

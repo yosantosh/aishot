@@ -8,9 +8,27 @@ pub struct TextSelectionCapture {
     pub window: Option<WindowInfo>,
 }
 
-/// Grab currently highlighted text and foreground window metadata.
+/// Grab currently highlighted text and foreground window metadata. Returns nothing for protected
+/// apps (password managers, private browsing) or when the focus is in a password field.
 pub fn capture_selection() -> Option<TextSelectionCapture> {
     let win = windows::active_window();
+    if let Some(w) = &win {
+        let denylist = aishot_core::security::Denylist::default();
+        if denylist.is_protected(
+            if w.exe_path.is_empty() {
+                &w.app
+            } else {
+                &w.exe_path
+            },
+            &w.title,
+        ) {
+            return None;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if focused_is_password() {
+        return None;
+    }
 
     #[cfg(target_os = "windows")]
     if let Some(txt) = win_uia_selection().filter(|s| !s.trim().is_empty()) {
@@ -31,6 +49,22 @@ pub fn capture_selection() -> Option<TextSelectionCapture> {
     None
 }
 
+/// True when the focused control is a password field, or when that can't be determined.
+#[cfg(target_os = "windows")]
+fn focused_is_password() -> bool {
+    use uiautomation::UIAutomation;
+    // If UI Automation itself is unavailable, the clipboard fallback is still allowed (many
+    // apps don't expose UIA). If the focused element is found but its type can't be read, treat
+    // it as a password field and read nothing.
+    let Ok(auto) = UIAutomation::new() else {
+        return false;
+    };
+    let Ok(el) = auto.get_focused_element() else {
+        return false;
+    };
+    el.is_password().unwrap_or(true)
+}
+
 #[cfg(target_os = "windows")]
 fn win_uia_selection() -> Option<String> {
     use uiautomation::patterns::UITextPattern;
@@ -38,6 +72,10 @@ fn win_uia_selection() -> Option<String> {
 
     let auto = UIAutomation::new().ok()?;
     let el = auto.get_focused_element().ok()?;
+    // Never read a password field; treat an unknown answer as a password field.
+    if el.is_password().unwrap_or(true) {
+        return None;
+    }
     let pat = el.get_pattern::<UITextPattern>().ok()?;
     let ranges = pat.get_selection().ok()?;
     let mut parts = Vec::new();

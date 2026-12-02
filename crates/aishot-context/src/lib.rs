@@ -3,6 +3,7 @@
 
 pub mod a11y;
 pub mod active_doc;
+pub mod ipc;
 pub mod mail;
 pub mod web_store;
 
@@ -10,6 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aishot_core::prompt::SourceContext;
+use aishot_core::security::denylist::PROTECTED_TITLE;
+use aishot_core::security::Denylist;
 
 use crate::mail::{build_mail_context, mail_app_for, MailContextFinder};
 use crate::web_store::{is_browser_window, WebContextStore};
@@ -37,6 +40,9 @@ impl ContextResolver {
             .cloned()
             .or_else(aishot_platform::windows::active_window);
         let win_ref = active.as_ref();
+        if is_protected(win_ref) {
+            return protected_context();
+        }
 
         // 1. Browser extension (most accurate DOM section + URL + heading)
         if let Some(ctx) = self.web_store.build_context(selected_text, win_ref) {
@@ -75,6 +81,9 @@ impl ContextResolver {
             .cloned()
             .or_else(aishot_platform::windows::active_window);
         let win_ref = active.as_ref();
+        if is_protected(win_ref) {
+            return protected_context();
+        }
 
         if is_browser_window(win_ref) {
             if let Some(item) = self.web_store.for_window(win_ref, Duration::from_secs(600)) {
@@ -101,6 +110,27 @@ impl ContextResolver {
         }
 
         base_window_context(win_ref)
+    }
+}
+
+/// Password managers, private browsing, and sign-in prompts never give context.
+fn is_protected(win: Option<&WindowInfo>) -> bool {
+    win.is_some_and(|w| {
+        let process = if w.exe_path.is_empty() {
+            &w.app
+        } else {
+            &w.exe_path
+        };
+        Denylist::default().is_protected(process, &w.title)
+    })
+}
+
+/// Context for a protected window: no title, file, URL, or text.
+fn protected_context() -> SourceContext {
+    SourceContext {
+        app: PROTECTED_TITLE.into(),
+        window_title: PROTECTED_TITLE.into(),
+        ..Default::default()
     }
 }
 
@@ -138,5 +168,26 @@ mod tests {
         let ctx = resolver.resolve_selection_context("Fourier transform", Some(&win));
         assert_eq!(ctx.url, "https://example.org/fft");
         assert!(ctx.text.contains("decomposes a signal"));
+    }
+
+    #[test]
+    fn protected_windows_give_no_context() {
+        let resolver = ContextResolver::new();
+        resolver.web_store.push(WebContextMessage {
+            selected: "account number".into(),
+            context: "Your balance is 12,000".into(),
+            title: "Bank".into(),
+            ..Default::default()
+        });
+        let win = WindowInfo {
+            app: "msedge".into(),
+            title: "Bank - [InPrivate] - Microsoft Edge".into(),
+            ..Default::default()
+        };
+        let ctx = resolver.resolve_selection_context("account number", Some(&win));
+        assert!(ctx.text.is_empty() && ctx.url.is_empty());
+        assert_eq!(ctx.window_title, PROTECTED_TITLE);
+        let ctx = resolver.resolve_window_context(Some(&win));
+        assert!(ctx.text.is_empty());
     }
 }

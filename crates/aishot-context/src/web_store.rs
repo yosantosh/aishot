@@ -16,7 +16,25 @@ use aishot_platform::windows::WindowInfo;
 pub const MAX_AGE: Duration = Duration::from_secs(90);
 pub const MAX_ITEMS: usize = 12;
 pub const MAX_CONTEXT_CHARS: usize = FULL_DOC_TOKENS * CHARS_PER_TOKEN;
-pub const NATIVE_IPC_ADDR: &str = "127.0.0.1:48921";
+/// Chrome extension IDs allowed to talk to the native host. The ID is derived from the public
+/// `key` in `browser/manifest.json`. Firefox passes its add-on ID instead.
+pub const ALLOWED_EXTENSION_ORIGINS: &[&str] = &[
+    "chrome-extension://efhhnehfdnoljoagkeeepfndilllkgkl/",
+    "aishot@local",
+];
+
+/// Chrome and Edge pass the caller origin as the first argument; Firefox passes the manifest
+/// path and the add-on ID. Accept the host only when one of them is ours.
+pub fn caller_is_allowed<S: AsRef<str>>(args: &[S]) -> bool {
+    args.iter()
+        .any(|a| ALLOWED_EXTENSION_ORIGINS.contains(&a.as_ref().trim()))
+}
+
+/// Remove the query string and fragment, which often carry tokens or personal ids.
+pub fn strip_url_secrets(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    url[..end].to_string()
+}
 
 const BROWSER_HINTS: &[&str] = &[
     "chrome", "chromium", "brave", "edge", "msedge", "vivaldi", "opera", "firefox",
@@ -36,12 +54,24 @@ fn char_prefix(s: &str, max_chars: usize) -> &str {
     }
 }
 
+/// Match on the process name only. Substrings of titles or paths misfire ("edge" is inside
+/// "knowledge"), so the name must equal a known browser executable.
 pub fn is_browser_window(win: Option<&WindowInfo>) -> bool {
     let Some(w) = win else {
         return false;
     };
-    let hay = format!("{} {} {}", w.app, w.exe_path, w.title).to_lowercase();
-    BROWSER_HINTS.iter().any(|h| hay.contains(h))
+    let source = if w.app.is_empty() {
+        &w.exe_path
+    } else {
+        &w.app
+    };
+    let name = source
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    BROWSER_HINTS.contains(&name)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,7 +131,7 @@ impl WebContextStore {
             context: char_prefix(&msg.context, MAX_CONTEXT_CHARS).to_string(),
             heading: char_prefix(&msg.heading, 200).to_string(),
             title: char_prefix(&title, 300).to_string(),
-            url: char_prefix(&msg.url, 500).to_string(),
+            url: char_prefix(&strip_url_secrets(&msg.url), 500).to_string(),
             description: char_prefix(&msg.description, 400).to_string(),
             at: Instant::now(),
         };
@@ -163,7 +193,8 @@ impl WebContextStore {
             }
             let tab = norm(&item.title);
             let tab60 = char_prefix(&tab, 60);
-            if !tab60.is_empty() && (title.starts_with(tab60) || title.contains(tab60)) {
+            // Very short tab titles ("a", "Home") would match almost any window.
+            if tab60.chars().count() >= 8 && (title.starts_with(tab60) || title.contains(tab60)) {
                 return Some(item.clone());
             }
         }
@@ -304,6 +335,72 @@ mod tests {
             .unwrap();
         assert_eq!(ctx.location, "web page en.wikipedia.org");
         assert!(ctx.text.contains("Section heading: Second Law"));
+    }
+
+    #[test]
+    fn browser_detection_uses_process_name_only() {
+        let w = |app: &str, title: &str| WindowInfo {
+            app: app.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        assert!(is_browser_window(Some(&w("msedge", "Docs"))));
+        assert!(is_browser_window(Some(&w(
+            r"C:\Program Files\Google\Chrome\chrome.exe",
+            ""
+        ))));
+        assert!(!is_browser_window(Some(&w(
+            "notepad",
+            "knowledge base - Edge notes"
+        ))));
+    }
+
+    #[test]
+    fn short_tab_titles_do_not_match_every_window() {
+        let store = WebContextStore::new();
+        store.push(WebContextMessage {
+            selected: "selected words".into(),
+            context: "ctx".into(),
+            title: "a".into(),
+            ..Default::default()
+        });
+        let win = WindowInfo {
+            app: "chrome".into(),
+            title: "Banking - a secure page - Google Chrome".into(),
+            ..Default::default()
+        };
+        assert!(store
+            .for_window(Some(&win), Duration::from_secs(60))
+            .is_none());
+    }
+
+    #[test]
+    fn url_query_and_fragment_are_stripped() {
+        assert_eq!(
+            strip_url_secrets("https://mail.example.com/inbox?token=abc&u=1#msg-9"),
+            "https://mail.example.com/inbox"
+        );
+        let store = WebContextStore::new();
+        store.push(WebContextMessage {
+            selected: "hello world".into(),
+            context: "ctx".into(),
+            url: "https://site.example/page?session=secret".into(),
+            ..Default::default()
+        });
+        let item = store.latest(Duration::from_secs(60)).unwrap();
+        assert_eq!(item.url, "https://site.example/page");
+    }
+
+    #[test]
+    fn only_our_extension_may_call_the_host() {
+        assert!(caller_is_allowed(&[
+            "chrome-extension://efhhnehfdnoljoagkeeepfndilllkgkl/"
+        ]));
+        assert!(caller_is_allowed(&["/path/manifest.json", "aishot@local"]));
+        assert!(!caller_is_allowed(&[
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+        ]));
+        assert!(!caller_is_allowed::<&str>(&[]));
     }
 
     #[test]

@@ -39,6 +39,43 @@ impl CliProvider {
     }
 }
 
+/// Flags that let an agent CLI act without asking. AIShot only asks questions, so these must
+/// never appear in an invocation (enforced by a test).
+pub const FORBIDDEN_FLAGS: &[&str] = &[
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--yolo",
+    "--full-auto",
+    "--approve-for-me",
+    "--allow-all-tools",
+    "--allow-all",
+    "--trust-all-tools",
+    "--trust",
+    "bypassPermissions",
+    "danger-full-access",
+    "workspace-write",
+];
+
+/// True if `arg` is a forbidden flag, either alone or as `--flag=value` / `value` form.
+#[cfg_attr(not(test), allow(dead_code))]
+fn is_forbidden(arg: &str) -> bool {
+    FORBIDDEN_FLAGS.iter().any(|f| {
+        arg == *f
+            || arg.starts_with(&format!("{f}="))
+            || arg.ends_with(&format!("={f}"))
+            || arg.contains("yolo")
+    })
+}
+
+/// A prompt passed as an argv value must not start with `-`, or the CLI parses it as a flag.
+fn argv_prompt(text: String) -> String {
+    if text.starts_with('-') {
+        format!(" {text}")
+    } else {
+        text
+    }
+}
+
 /// argv (without the program) + optional stdin payload for one turn.
 pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<String>) {
     let images: Vec<&PathBuf> = req.images.iter().filter(|p| p.is_file()).collect();
@@ -120,10 +157,9 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
             (a, Some(payload))
         }
         CliId::Codex => {
+            // `codex exec [options] [resume <id>] -`: options belong to `exec` and must come
+            // before the `resume` subcommand, so the read-only sandbox applies to every turn.
             push(&mut a, &["exec"]);
-            if !req.resume_id.is_empty() {
-                push(&mut a, &["resume"]);
-            }
             if req.fast {
                 push(
                     &mut a,
@@ -134,23 +170,24 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
                     ],
                 );
             }
-            push(&mut a, &["--skip-git-repo-check", "--json"]);
-            if req.resume_id.is_empty() {
-                push(&mut a, &["-s", "read-only"]);
-            }
+            push(
+                &mut a,
+                &["--skip-git-repo-check", "--json", "-s", "read-only"],
+            );
             if !req.model.is_empty() {
                 push(&mut a, &["-m", &req.model]);
             }
-            for p in &images {
-                a.push("-i".into());
-                a.push(p.display().to_string());
+            // Per the Codex docs, `--sandbox` must come before `resume` and images after it.
+            if !req.resume_id.is_empty() {
+                push(&mut a, &["resume", &req.resume_id]);
             }
-            a.push("--".into());
-            a.push(if req.resume_id.is_empty() {
-                "-".into()
-            } else {
-                req.resume_id.clone()
-            });
+            // `--image=PATH` (one per image): plain `-i` takes several values and would swallow
+            // the following `-` as an image path.
+            for p in &images {
+                a.push(format!("--image={}", p.display()));
+            }
+            // `--` ends options; `-` = read the prompt from stdin (no argv length limit).
+            push(&mut a, &["--", "-"]);
             (a, Some(req.prompt.clone()))
         }
         CliId::Antigravity => {
@@ -159,10 +196,12 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
             }
             push(
                 &mut a,
+                // No permission bypass: in headless mode agy soft-denies any tool that needs
+                // approval, so the agent can read the added image dir but cannot run commands
+                // or write files.
                 &[
                     "--input-format=stream-json",
                     "--output-format=stream-json",
-                    "--dangerously-skip-permissions",
                     "--disable-slash-commands",
                 ],
             );
@@ -196,7 +235,7 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
                 a.push(p.display().to_string());
             }
             // Prompt as the final positional argument (opencode run has no stdin prompt mode)
-            a.push(req.prompt.clone());
+            a.push(argv_prompt(req.prompt.clone()));
             (a, None)
         }
         CliId::Grok => {
@@ -217,7 +256,7 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
                 }
             }
             a.push("-p".into());
-            a.push(format!("{image_note}{}", req.prompt));
+            a.push(argv_prompt(format!("{image_note}{}", req.prompt)));
             (a, None)
         }
         CliId::Copilot => {
@@ -231,7 +270,7 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
                 }
             }
             a.push("-p".into());
-            a.push(format!("{image_note}{}", req.prompt));
+            a.push(argv_prompt(format!("{image_note}{}", req.prompt)));
             (a, None)
         }
     }
@@ -464,5 +503,61 @@ mod tests {
         let (a, _) = build_invocation(CliId::Grok, &req("grok-4.6"));
         assert!(a.contains(&"streaming-messages-json".to_string()));
         assert_eq!(a.last().unwrap(), "explain");
+    }
+
+    #[test]
+    fn no_cli_gets_a_permission_bypass_flag() {
+        for id in CliId::ALL {
+            for resume in ["", "sess-1"] {
+                let mut r = req("m");
+                r.resume_id = resume.into();
+                let (a, _) = build_invocation(id, &r);
+                // The prompt (last argument) is user text and is not checked; flags and their
+                // values are.
+                for arg in &a[..a.len().saturating_sub(1)] {
+                    assert!(!is_forbidden(arg), "{id:?} uses {arg}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codex_resume_keeps_read_only_sandbox_and_reads_prompt_from_stdin() {
+        let mut r = req("gpt-5.6-terra");
+        r.resume_id = "abc123".into();
+        let (a, stdin) = build_invocation(CliId::Codex, &r);
+        let sandbox = a.iter().position(|x| x == "-s").unwrap();
+        assert_eq!(a[sandbox + 1], "read-only");
+        let resume = a.iter().position(|x| x == "resume").unwrap();
+        assert!(sandbox < resume, "exec options must come before resume");
+        assert_eq!(a[resume + 1], "abc123");
+        assert_eq!(a[a.len() - 2..], ["--".to_string(), "-".to_string()]);
+        assert_eq!(stdin.as_deref(), Some("explain"));
+    }
+
+    #[test]
+    fn codex_images_cannot_swallow_the_prompt_sentinel() {
+        let d = tempfile::tempdir().unwrap();
+        let img = d.path().join("shot.jpg");
+        std::fs::write(&img, b"x").unwrap();
+        let mut r = req("");
+        r.images = vec![img.clone()];
+        r.resume_id = "abc".into();
+        let (a, _) = build_invocation(CliId::Codex, &r);
+        assert!(!a.iter().any(|x| x == "-i"));
+        let image = a.iter().position(|x| x.starts_with("--image=")).unwrap();
+        let resume = a.iter().position(|x| x == "resume").unwrap();
+        assert!(resume < image, "images go after resume");
+        assert_eq!(a[a.len() - 2..], ["--".to_string(), "-".to_string()]);
+    }
+
+    #[test]
+    fn prompt_starting_with_dash_is_not_parsed_as_a_flag() {
+        let mut r = req("");
+        r.prompt = "--help me understand this".into();
+        for id in [CliId::OpenCode, CliId::Grok, CliId::Copilot] {
+            let (a, _) = build_invocation(id, &r);
+            assert!(!a.last().unwrap().starts_with('-'), "{id:?}");
+        }
     }
 }

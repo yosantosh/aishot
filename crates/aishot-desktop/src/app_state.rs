@@ -1,10 +1,8 @@
 //! Shared desktop state: Tokio runtime, AIShot Engine, ContextResolver, preferences, and local web IPC.
 
-use std::io::Read;
-use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use aishot_context::web_store::{WebContextMessage, NATIVE_IPC_ADDR};
+use aishot_context::ipc;
 use aishot_context::ContextResolver;
 use aishot_core::db::Db;
 use aishot_core::engine::{Engine, ProviderRow};
@@ -134,21 +132,11 @@ impl AppState {
         });
     }
 
+    /// Token-protected localhost link for the browser native host (see `aishot_context::ipc`).
     fn start_browser_ipc_listener(self: &Arc<Self>) {
         let web_store = Arc::clone(&self.context.web_store);
-        std::thread::spawn(move || {
-            let Ok(listener) = TcpListener::bind(NATIVE_IPC_ADDR) else {
-                tracing::debug!("Browser IPC address {NATIVE_IPC_ADDR} already bound");
-                return;
-            };
-            for mut stream in listener.incoming().flatten() {
-                let mut buf = Vec::with_capacity(8192);
-                if stream.read_to_end(&mut buf).is_ok() {
-                    if let Ok(msg) = serde_json::from_slice::<WebContextMessage>(&buf) {
-                        web_store.push(msg);
-                    }
-                }
-            }
-        });
+        if let Err(e) = ipc::start_server(&aishot_core::db::data_dir(), web_store) {
+            tracing::warn!("browser page context is unavailable: {e}");
+        }
     }
 }

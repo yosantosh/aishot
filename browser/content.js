@@ -61,9 +61,11 @@
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
     const text = sel.toString().trim();
     if (text.length < MIN_SEL || text === lastSent) return;
-    // Never read from password fields
+    // Never read from password fields or autocomplete-protected inputs
     const anchor = sel.anchorNode?.parentElement;
+    const active = document.activeElement;
     if (anchor?.closest('input[type="password"]')) return;
+    if (active?.matches?.('input[type="password"],[autocomplete="current-password"],[autocomplete="new-password"],[autocomplete="one-time-code"],[autocomplete^="cc-"]')) return;
     lastSent = text;
 
     const range = sel.getRangeAt(0);
@@ -77,7 +79,8 @@
         context: section,
         heading: nearestHeading(el),
         title: document.title || '',
-        url: location.href,
+        // Origin + path only: query strings and fragments often carry tokens or personal ids.
+        url: location.origin + location.pathname,
         description: (meta?.content || '').slice(0, 400),
         ts: Date.now(),
       });

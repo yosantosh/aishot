@@ -51,5 +51,13 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - A preset prompt section lets the model add light humor when the selection is playful, and forbids it for sensitive, serious, or work content. Setting: Off / Auto (default) / More.
 - **Reason**: a quick doubt solver that answers a meme like a textbook feels robotic, but a joke on a medical or grief question is harmful. The model can judge tone from the selection and context, so the rule lives in the prompt, and the eval checks the sensitive cases.
 
+## D13 (2026-12-02) Security foundation (Phase 4)
+- Threat model and every rule with its enforcing code and test: `docs/security.md`.
+- `aishot-core::security`: `redact` (secrets removed before any prompt), `Denylist` (password managers, private browsing, sign-in prompts give no context), `wrap_untrusted` (prompt-injection defense), `fs::join_inside` (untrusted file names).
+- API keys: OS keychain only, no file fallback. If the keychain is unavailable, saving a key fails instead of writing it to disk.
+- Browser link: native host checks our extension ID; the desktop app listens on a random localhost port with a per-run token in a user-only file. Chosen over named pipes / Unix sockets because it is one code path on all three OSes; the token gives the same protection against other local programs.
+- CLI agents are never started with permission-bypass flags; a test enforces it for every CLI.
+- Redaction uses fixed patterns (known key prefixes, `password: x`, Luhn-checked card numbers, OTP wording) rather than entropy guessing, to avoid removing normal text like hashes in code the user asks about. Users can add their own protected apps and title words.
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.

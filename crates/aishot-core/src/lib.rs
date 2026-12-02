@@ -24,5 +24,6 @@ pub mod process;
 pub mod prompt;
 pub mod providers;
 pub mod secrets;
+pub mod security;
 
 pub use error::{AiError, AiResult, ErrorKind};

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use aishot_core::doc_context::{self, DocUnits};
 use aishot_core::prompt::SourceContext;
+use aishot_core::security::fs::join_inside;
 
 use aishot_platform::windows::WindowInfo;
 
@@ -110,10 +111,13 @@ pub fn resolve_open_files(win: &WindowInfo) -> Vec<PathBuf> {
             .into_iter()
             .flatten()
             {
+                // Window titles are untrusted (a web page controls its tab title): only plain
+                // file names are joined, and the resolved file must stay inside `dir`.
                 for name in &names {
-                    let cand = dir.join(name);
-                    if cand.is_file() {
-                        push_if_ok(cand, &mut found, &mut seen);
+                    if let Some(cand) = join_inside(&dir, name) {
+                        if cand.is_file() {
+                            push_if_ok(cand, &mut found, &mut seen);
+                        }
                     }
                 }
             }
@@ -275,6 +279,21 @@ mod tests {
         let ctx = build_doc_source_context(&p, &doc, &win, "quantum states", "").unwrap();
         assert_eq!(ctx.file_name, "notes.txt");
         assert!(ctx.text.contains("Schrodinger wave equation"));
+    }
+
+    #[test]
+    fn title_with_a_path_cannot_reach_files_outside_the_folder() {
+        // A page titled with an absolute path or `..` must never resolve to a file.
+        for title in [
+            r"C:\Windows\win.ini - Google Chrome",
+            "/etc/hosts - Firefox",
+            "../../secret.txt - Chrome",
+        ] {
+            for name in title_filename_candidates(title) {
+                let base = std::env::temp_dir();
+                assert!(join_inside(&base, &name).is_none(), "{title}: {name}");
+            }
+        }
     }
 
     #[cfg(windows)]

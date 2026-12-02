@@ -191,6 +191,11 @@ mod win_uia {
                 }
             }
 
+            // Skip password fields entirely (and anything whose type can't be read).
+            if node.is_password().unwrap_or(true) {
+                return;
+            }
+
             if url.is_empty() && matches!(ct, Some(ControlType::Edit | ControlType::Document)) {
                 if let Ok(val) = node.get_pattern::<UIValuePattern>() {
                     if let Ok(v) = val.get_value() {

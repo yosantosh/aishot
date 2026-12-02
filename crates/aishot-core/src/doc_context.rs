@@ -131,15 +131,52 @@ pub fn load(path: &Path) -> Option<DocUnits> {
     }
 }
 
+/// `pdftotext` is stopped after this long, so a crafted PDF can't hang context gathering.
+const PDF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 fn pdf(path: &Path) -> Option<DocUnits> {
     let bin = crate::process::find_binary(&["pdftotext"], &[])?;
-    let out = std::process::Command::new(bin)
-        .args(["-layout"])
+    let mut cmd = std::process::Command::new(bin);
+    // `--` stops a file named like `-opw` from being read as an option.
+    cmd.args(["-layout", "-q", "--"])
         .arg(path)
         .arg("-")
-        .output()
-        .ok()?;
-    let raw = String::from_utf8_lossy(&out.stdout);
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    // Keep the first 32 MB and discard the rest, so a huge PDF never blocks on a full pipe.
+    let reader = std::thread::spawn(move || {
+        let mut stdout = stdout;
+        let text = read_capped(&mut stdout, MAX_ZIP_ENTRY_BYTES);
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        text
+    });
+    let deadline = std::time::Instant::now() + PDF_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let raw = reader.join().ok().flatten()?;
     let mut pages: Vec<String> = raw
         .split('\u{0c}')
         .map(|p| {
@@ -160,13 +197,31 @@ fn pdf(path: &Path) -> Option<DocUnits> {
     Some(DocUnits::new(Kind::Paged, pages, labels, "Page"))
 }
 
+/// Most bytes read from one zip entry. A real `document.xml` or sheet is a few MB; a zip bomb
+/// expands far past this, so reading stops instead of exhausting memory.
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+/// Most bytes read from a plain text or CSV file.
+pub const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Read up to `limit` bytes as UTF-8 (lossy), so a huge or crafted file can't exhaust memory.
+fn read_capped(reader: impl Read, limit: u64) -> Option<String> {
+    let mut buf = Vec::new();
+    reader.take(limit).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_text_file(path: &Path) -> Option<String> {
+    read_capped(std::fs::File::open(path).ok()?, MAX_TEXT_FILE_BYTES)
+}
+
 fn zip_text(path: &Path, name: &str) -> Option<String> {
     let f = std::fs::File::open(path).ok()?;
     let mut z = zip::ZipArchive::new(f).ok()?;
-    let mut e = z.by_name(name).ok()?;
-    let mut s = String::new();
-    e.read_to_string(&mut s).ok()?;
-    Some(s)
+    let e = z.by_name(name).ok()?;
+    if e.size() > MAX_ZIP_ENTRY_BYTES {
+        return None;
+    }
+    read_capped(e, MAX_ZIP_ENTRY_BYTES)
 }
 
 fn zip_names(path: &Path) -> Vec<String> {
@@ -307,17 +362,17 @@ fn pptx(path: &Path) -> Option<DocUnits> {
     Some(DocUnits::new(Kind::Paged, units, labels, "Slide"))
 }
 
+/// Column index from a cell reference like `AB12`. Excel stops at `XFD` (3 letters), so longer
+/// letter runs from a crafted file are rejected instead of overflowing.
 fn col_index(r: &str) -> Option<usize> {
-    let letters: String = r.chars().take_while(|c| c.is_ascii_uppercase()).collect();
-    if letters.is_empty() {
+    let letters: Vec<char> = r.chars().take_while(|c| c.is_ascii_uppercase()).collect();
+    if letters.is_empty() || letters.len() > 3 {
         return None;
     }
-    Some(
-        letters
-            .chars()
-            .fold(0usize, |n, c| n * 26 + (c as usize - 64))
-            - 1,
-    )
+    let n = letters
+        .iter()
+        .fold(0usize, |n, &c| n * 26 + (c as usize - 64));
+    Some(n - 1)
 }
 
 fn xlsx(path: &Path) -> Option<DocUnits> {
@@ -423,7 +478,7 @@ fn xlsx(path: &Path) -> Option<DocUnits> {
 }
 
 fn csv(path: &Path, delim: char) -> Option<DocUnits> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = read_text_file(path)?;
     let rows: Vec<Vec<String>> = raw
         .lines()
         .take(MAX_SHEET_ROWS)
@@ -575,7 +630,7 @@ fn epub(path: &Path) -> Option<DocUnits> {
 }
 
 fn text(path: &Path, ext: &str) -> Option<DocUnits> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = read_text_file(path)?;
     if CODE_EXTS.contains(&ext) {
         let lines: Vec<String> = raw.lines().map(str::to_string).collect();
         let labels = (1..=lines.len()).map(|i| format!("L{i}")).collect();
@@ -1036,6 +1091,44 @@ mod tests {
         doc.norm = doc.units.iter().map(|u| norm(u)).collect();
         let i = locate_visible(&doc, "Gauss derived the normal distribution from the arithmetic mean using least squares reasoning", Some(2));
         assert_eq!(i, Some(16));
+    }
+
+    #[test]
+    fn zip_bomb_entry_is_not_read_into_memory() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("bomb.docx");
+        let f = std::fs::File::create(&p).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(true);
+        z.start_file("word/document.xml", opts).unwrap();
+        // 40 MB of zeros compresses to about 40 KB.
+        let chunk = vec![b'0'; 1024 * 1024];
+        for _ in 0..40 {
+            z.write_all(&chunk).unwrap();
+        }
+        z.finish().unwrap();
+        assert!(std::fs::metadata(&p).unwrap().len() < 1024 * 1024);
+        assert!(zip_text(&p, "word/document.xml").is_none());
+    }
+
+    #[test]
+    fn huge_text_file_is_capped() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("big.txt");
+        std::fs::write(&p, vec![b'a'; (MAX_TEXT_FILE_BYTES + 4096) as usize]).unwrap();
+        assert_eq!(
+            read_text_file(&p).unwrap().len() as u64,
+            MAX_TEXT_FILE_BYTES
+        );
+    }
+
+    #[test]
+    fn column_letters_cannot_overflow() {
+        assert_eq!(col_index("A1"), Some(0));
+        assert_eq!(col_index("XFD1"), Some(16383));
+        assert_eq!(col_index(&"Z".repeat(40)), None);
     }
 
     #[test]

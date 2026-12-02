@@ -80,15 +80,17 @@ Test coverage is thin: 0 tests for the CLI, 2 for the desktop app, none for stre
 
 ## Security findings to fix first (Phase 4 input)
 
-1. `app_state.rs` unauthenticated localhost IPC.
-2. `active_doc.rs` path traversal from window titles.
-3. `web_store.rs` / `browser/*` no sender or extension-ID check; URLs with tokens.
-4. `doc_context.rs` zip bomb and unbounded reads.
-5. `secrets.rs` plaintext key file via env var.
-6. `cli.rs` `--dangerously-skip-permissions` for Antigravity; prompt passed as argv.
-7. `svg_render.rs` no explicit external-ref block, no size limits.
-8. `prompt.rs` unescaped untrusted text.
-9. No password-field check in `a11y.rs` and `selection.rs`.
+All nine were fixed in Phase 4. Rules and tests: `docs/security.md`.
+
+1. ~~`app_state.rs` unauthenticated localhost IPC.~~ Random port + 244-bit token in a user-only `ipc.json`, read timeout, size cap, one thread per connection (`aishot-context/src/ipc.rs`).
+2. ~~`active_doc.rs` path traversal from window titles.~~ Only plain file names that resolve inside the folder (`security::fs::join_inside`).
+3. ~~`web_store.rs` / `browser/*` no sender or extension-ID check; URLs with tokens.~~ Native host checks the caller extension ID; background script checks the sender and caps fields; query strings and fragments are stripped; no incognito.
+4. ~~`doc_context.rs` zip bomb and unbounded reads.~~ 32 MB per zip entry, 8 MB per text file, `pdftotext` with `--` and an 8 s timeout, column overflow fixed.
+5. ~~`secrets.rs` plaintext key file via env var.~~ Keychain only; tests use an in-memory store.
+6. ~~`cli.rs` `--dangerously-skip-permissions` for Antigravity; prompt passed as argv.~~ Flag removed and banned by a test; Codex resume keeps `read-only`; prompts starting with `-` can't become flags.
+7. ~~`svg_render.rs` no explicit external-ref block, no size limits.~~ Size and element caps, `<image>`/`<foreignObject>`/`<script>`/external `href` rejected, image resolver disabled, cache capped.
+8. ~~`prompt.rs` unescaped untrusted text.~~ All screen, file, page, and mail text is redacted and wrapped in `<untrusted_data>` blocks that can't be closed from inside.
+9. ~~No password-field check in `a11y.rs` and `selection.rs`.~~ UIA `IsPassword` checked; unknown means skip. Protected apps (password managers, private browsing) give no context.
 
 ## What to keep as a base
 

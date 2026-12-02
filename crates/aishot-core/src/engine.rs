@@ -173,7 +173,7 @@ impl Engine {
                     "Couldn't save the API key.",
                     "Check the system keychain is available.",
                 )
-                .with_detail(e)
+                .with_detail(e.to_string())
             })?;
         }
         Ok(id)
