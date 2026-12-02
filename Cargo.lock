@@ -300,9 +300,11 @@ version = "0.1.0"
 dependencies = [
  "aishot-core",
  "arboard",
+ "dirs 5.0.1",
  "global-hotkey",
  "image",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "uiautomation",

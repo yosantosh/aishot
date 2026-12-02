@@ -28,7 +28,7 @@ use crate::theme::apply_aishot_theme;
 
 fn build_tray() -> Option<(tray_icon::TrayIcon, MenuIds)> {
     let menu = Menu::new();
-    let capture = MenuItem::new("AI Capture (PrtScr or Win+Shift+A)", true, None);
+    let capture = MenuItem::new("AI Capture (PrtScr)", true, None);
     let quick = MenuItem::new("Quick Ask (Ctrl+Alt+I)", true, None);
     let explain = MenuItem::new("Explain Selection (Ctrl+Alt+E)", true, None);
     let history = MenuItem::new("History", true, None);
@@ -80,6 +80,8 @@ struct MenuIds {
     quit: tray_icon::menu::MenuId,
 }
 
+/// Capture every monitor off the UI thread, then open the frozen overlays. The UI never blocks
+/// on capture, context reading, or frame conversion.
 fn trigger_capture(
     state: Arc<AppState>,
     instant_ai: bool,
@@ -87,52 +89,126 @@ fn trigger_capture(
     on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
     cx: &mut App,
 ) {
-    let win = state.platform.windows.active_window();
-    let ctx = state.context.resolve_window_context(win.as_ref());
-    let monitors = match state.platform.screen.capture_all() {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::error!("{e}");
-            return;
-        }
-    };
-    let anchor = win.as_ref().map(|w| {
-        (
-            w.bounds.x + w.bounds.width / 2,
-            w.bounds.y + w.bounds.height / 2,
-        )
+    let st = Arc::clone(&state);
+    let t0 = std::time::Instant::now();
+    let task = cx.background_executor().spawn(async move {
+        // Frames first (so the screen is frozen as the user saw it), then context in parallel.
+        let win = st.platform.windows.active_window();
+        let cursor = st.platform.windows.cursor_position();
+        let overlays = capture_overlay::prepare_overlays(&st);
+        let ctx = st.context.resolve_window_context(win.as_ref());
+        (overlays, win, cursor, ctx)
     });
-    let mon = if let Some((px, py)) = anchor {
-        monitor_at_point(&monitors, px, py).cloned()
-    } else {
-        monitors.into_iter().next()
-    };
-    if let Some(m) = mon {
-        CaptureOverlay::open(state, m, ctx, instant_ai, on_hist, on_sett, cx);
-    }
+    cx.spawn(async move |cx| {
+        let (overlays, win, cursor, ctx) = task.await;
+        let overlays = match overlays {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::error!("{e}");
+                return;
+            }
+        };
+        // The overlay with the toolbar goes where the mouse is, else where the active window is.
+        let anchor = cursor.or_else(|| {
+            win.as_ref().map(|w| {
+                (
+                    w.bounds.x + w.bounds.width / 2,
+                    w.bounds.y + w.bounds.height / 2,
+                )
+            })
+        });
+        let mons: Vec<_> = overlays.iter().map(|o| o.monitor.clone()).collect();
+        let main = anchor
+            .and_then(|(x, y)| monitor_at_point(&mons, x, y))
+            .or(mons.first())
+            .map(|m| m.id)
+            .unwrap_or(0);
+        tracing::info!(
+            ms = t0.elapsed().as_millis() as u64,
+            monitors = mons.len(),
+            "capture ready"
+        );
+        cx.update(|cx| {
+            CaptureOverlay::open_all(state, overlays, main, ctx, instant_ai, on_hist, on_sett, cx)
+        });
+    })
+    .detach();
 }
 
+/// Read the selection and its context off the UI thread (UI Automation and the clipboard can
+/// block for hundreds of ms in slow apps), then open the popup.
 fn trigger_selection(
     state: Arc<AppState>,
     on_hist: Arc<dyn Fn(&mut App) + Send + Sync>,
     on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
     cx: &mut App,
 ) {
-    if let Some(sel) = state.platform.selection.read_selection() {
-        let ctx = state
+    let st = Arc::clone(&state);
+    let task = cx.background_executor().spawn(async move {
+        let sel = st.platform.selection.read_selection()?;
+        let ctx = st
             .context
             .resolve_selection_context(&sel.text, sel.window.as_ref());
-        PopupWindow::open(
-            state,
-            PopupLaunch::TextSelection {
-                selected_text: sel.text,
-                context: ctx,
-            },
-            None,
-            on_hist,
-            on_sett,
-            cx,
-        );
+        Some((sel, ctx))
+    });
+    cx.spawn(async move |cx| {
+        let Some((sel, ctx)) = task.await else {
+            return;
+        };
+        cx.update(|cx| {
+            PopupWindow::open(
+                state,
+                PopupLaunch::TextSelection {
+                    selected_text: sel.text,
+                    context: ctx,
+                },
+                None,
+                on_hist,
+                on_sett,
+                cx,
+            )
+        });
+    })
+    .detach();
+}
+
+/// Quick ask: read the active window's context off the UI thread, then open the popup.
+fn trigger_quick_ask(
+    state: Arc<AppState>,
+    on_hist: Arc<dyn Fn(&mut App) + Send + Sync>,
+    on_sett: Arc<dyn Fn(&mut App) + Send + Sync>,
+    cx: &mut App,
+) {
+    let st = Arc::clone(&state);
+    let task = cx
+        .background_executor()
+        .spawn(async move { st.context.resolve_window_context(None) });
+    cx.spawn(async move |cx| {
+        let ctx = task.await;
+        cx.update(|cx| {
+            PopupWindow::open(
+                state,
+                PopupLaunch::QuickAsk {
+                    context: ctx,
+                    initial_prompt: None,
+                },
+                None,
+                on_hist,
+                on_sett,
+                cx,
+            )
+        });
+    })
+    .detach();
+}
+
+/// `system` follows the OS setting; `reduced` / `full` override it.
+fn reduce_motion(pref: aishot_core::config::MotionPreference) -> bool {
+    use aishot_core::config::MotionPreference;
+    match pref {
+        MotionPreference::Reduced => true,
+        MotionPreference::Full => false,
+        MotionPreference::System => aishot_platform::motion::os_prefers_reduced_motion(),
     }
 }
 
@@ -163,6 +239,21 @@ fn claim_print_screen_once(config: &mut aishot_core::config::Config, path: &std:
 
 fn main() {
     aishot_core::logging::init();
+    let background = std::env::args().any(|a| a == aishot_platform::autostart::BACKGROUND_FLAG);
+
+    // One AIShot per user: a second launch asks the running one to show itself and exits.
+    let data_dir = aishot_core::db::data_dir();
+    let instance = match aishot_platform::instance::acquire(&data_dir) {
+        Ok(aishot_platform::instance::Acquire::First(guard)) => guard,
+        Ok(aishot_platform::instance::Acquire::AlreadyRunning) => {
+            tracing::info!("AIShot is already running; asked it to show itself");
+            return;
+        }
+        Err(e) => {
+            eprintln!("AIShot couldn't start: {e}");
+            std::process::exit(1);
+        }
+    };
 
     let state = match AppState::init() {
         Ok(s) => s,
@@ -174,6 +265,9 @@ fn main() {
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
+        // AIShot lives in the tray: closing the last window (the capture overlay, a popup) must
+        // not quit the app. It quits only from the tray's Quit item.
+        .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             apply_aishot_theme(cx);
@@ -184,9 +278,10 @@ fn main() {
                 aishot_core::config::Config::default()
             });
             claim_print_screen_once(&mut config, &config_path);
-            cx.set_reduce_motion(
-                config.ui.motion == aishot_core::config::MotionPreference::Reduced,
-            );
+            cx.set_reduce_motion(reduce_motion(config.ui.motion));
+            if config.ui.start_with_os {
+                aishot_platform::autostart::ensure_default_on();
+            }
             capture_overlay::register_bindings(cx);
             popup_window::register_bindings(cx);
 
@@ -202,32 +297,51 @@ fn main() {
                 HistoryWindow::open(st, h_self, Arc::clone(&on_sett_for_hist), cx);
             });
 
-            // Open quick-ask / history entry on first launch so the app has a live GPUI window.
-            let win_ctx = state.context.resolve_window_context(None);
-            PopupWindow::open(
-                Arc::clone(&state),
-                PopupLaunch::QuickAsk {
-                    context: win_ctx,
-                    initial_prompt: None,
-                },
-                None,
-                Arc::clone(&on_hist),
-                Arc::clone(&on_sett),
-                cx,
-            );
+            // A normal launch shows the quick-ask popup; a sign-in launch (`--background`)
+            // starts quietly in the tray.
+            if !background {
+                trigger_quick_ask(
+                    Arc::clone(&state),
+                    Arc::clone(&on_hist),
+                    Arc::clone(&on_sett),
+                    cx,
+                );
+            }
 
             let tray = build_tray();
-            let mut hotkeys = RegisteredHotkeys::register_defaults().ok();
+            if tray.is_none() {
+                tracing::warn!("the tray icon couldn't be created; use the hotkeys to open AIShot");
+            }
+            let mut hotkeys = match RegisteredHotkeys::register_defaults() {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    tracing::error!("{e}");
+                    None
+                }
+            };
             let state_loop = Arc::clone(&state);
             let hist_loop = Arc::clone(&on_hist);
             let sett_loop = Arc::clone(&on_sett);
 
             cx.spawn(async move |cx| {
                 let _tray_guard = tray.as_ref().map(|(t, _)| t);
+                let _instance = instance;
                 loop {
+                    // Poll fast only while a Print Screen press may still become a double tap.
+                    let fast = hotkeys.as_ref().is_some_and(|h| h.waiting_for_double_tap());
                     cx.background_executor()
-                        .timer(Duration::from_millis(35))
+                        .timer(Duration::from_millis(if fast { 10 } else { 30 }))
                         .await;
+                    if _instance.take_show_request() {
+                        cx.update(|cx| {
+                            trigger_quick_ask(
+                                Arc::clone(&state_loop),
+                                Arc::clone(&hist_loop),
+                                Arc::clone(&sett_loop),
+                                cx,
+                            )
+                        });
+                    }
                     if let Some((_, ref ids)) = tray {
                         while let Ok(ev) = MenuEvent::receiver().try_recv() {
                             if ev.id == ids.capture {
@@ -242,18 +356,12 @@ fn main() {
                                 });
                             } else if ev.id == ids.quick {
                                 cx.update(|cx| {
-                                    let ctx = state_loop.context.resolve_window_context(None);
-                                    PopupWindow::open(
+                                    trigger_quick_ask(
                                         Arc::clone(&state_loop),
-                                        PopupLaunch::QuickAsk {
-                                            context: ctx,
-                                            initial_prompt: None,
-                                        },
-                                        None,
                                         Arc::clone(&hist_loop),
                                         Arc::clone(&sett_loop),
                                         cx,
-                                    );
+                                    )
                                 });
                             } else if ev.id == ids.explain {
                                 cx.update(|cx| {
@@ -276,7 +384,7 @@ fn main() {
                     }
 
                     if let Some(ref mut hk) = hotkeys {
-                        while let Some(trig) = hk.poll_event() {
+                        for trig in hk.poll() {
                             cx.update(|cx| match trig {
                                 CaptureTrigger::CaptureOverlay => {
                                     trigger_capture(
@@ -297,14 +405,8 @@ fn main() {
                                     );
                                 }
                                 CaptureTrigger::QuickAsk => {
-                                    let ctx = state_loop.context.resolve_window_context(None);
-                                    PopupWindow::open(
+                                    trigger_quick_ask(
                                         Arc::clone(&state_loop),
-                                        PopupLaunch::QuickAsk {
-                                            context: ctx,
-                                            initial_prompt: None,
-                                        },
-                                        None,
                                         Arc::clone(&hist_loop),
                                         Arc::clone(&sett_loop),
                                         cx,

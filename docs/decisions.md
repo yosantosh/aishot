@@ -79,5 +79,19 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - Print Screen: Windows 11 gives the key to the Snipping Tool (`HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled`). Founder decision: keep PrtScr as the default. AIShot asks once, sets the value to 0, and stores the old value so Settings can restore it. Win+Shift+A always works. Shortcuts another app holds are recorded for Settings.
 - Encrypted history (SQLCipher) is not used: the data folder is per-user, and full-disk encryption (BitLocker/FileVault) protects the disk. Reconsider if a "lock history" feature is requested.
 
+## D16 (2026-12-02) Capture, hotkeys, tray, lifecycle (Phase 7)
+- Capture, context reading, selection reading, and frame conversion run off the UI thread; the UI thread only opens windows. Monitors are captured in parallel (each thread opens its own monitor handle, since Windows handles aren't `Send`); one failing monitor no longer hides the others.
+- Frames are shared (`Arc<Vec<u8>>`) between overlay, crop, and history instead of copied.
+- One overlay per monitor, each sized in its own logical pixels (physical / that monitor's scale) and pinned to its display. The toolbar and focus go to the monitor under the mouse (fallback: active window). Esc or finishing closes all of them.
+- Mouse-up bug (founder report): the overlay stayed in selection mode after release because it closed itself through its own window handle from inside its own event handler, which GPUI ignores. It now closes its own window directly and the others right after; release outside the window and a move with no button held also finish the selection, once.
+- Closing the last window no longer quits AIShot (`QuitMode::Explicit`); it lives in the tray until Quit.
+- Print Screen single vs double tap: a single press waits 300 ms for a possible second press, so a double tap opens only AI mode, never the overlay first.
+- Win+Shift+A is taken by Windows on newer Windows 11 builds; AIShot falls back to Ctrl+Alt+A and records it. macOS uses Cmd+Shift+2 (no Print Screen key).
+- Single instance: an OS file lock in the data folder; a second launch asks the first to show the quick-ask popup and exits.
+- Start with Windows on by default (`HKCU\...\Run\AIShot` = `"<exe>" --background`, repaired if the exe moved); macOS LaunchAgent, Linux XDG autostart. `--background` starts in the tray without a window.
+- `ui.motion = "system"` now follows the OS (Windows animation effects, macOS Reduce motion, GNOME animations).
+- macOS: capture checks the Screen Recording permission first and shows the system prompt instead of failing silently.
+- Measured on the dev PC (1 monitor, AMD R4): hotkey to frozen overlay ready 61–265 ms (most runs about 110 ms). The 100 ms budget isn't met on this low-end PC every time; Phase 20 measures it on typical hardware.
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.

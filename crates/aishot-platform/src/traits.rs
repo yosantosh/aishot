@@ -26,6 +26,10 @@ pub trait WindowLister: Send + Sync {
     fn active_window(&self) -> Option<WindowInfo>;
     /// Visible, non-minimized windows in top-to-bottom z-order.
     fn list_windows(&self) -> Vec<WindowInfo>;
+    /// Mouse position in physical virtual-desktop pixels, if known.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// Reads the text the user has selected in the focused app.
@@ -56,6 +60,13 @@ struct NativeScreen;
 
 impl ScreenCapture for NativeScreen {
     fn capture_all(&self) -> Result<Vec<CapturedMonitor>, PlatformError> {
+        #[cfg(target_os = "macos")]
+        if !crate::permissions::screen_recording_granted() {
+            crate::permissions::request_screen_recording();
+            return Err(PlatformError::PermissionDenied(
+                "Screen Recording. Allow AIShot in System Settings > Privacy & Security > Screen Recording, then quit and reopen AIShot.".into(),
+            ));
+        }
         capture_all_monitors().map_err(PlatformError::Capture)
     }
 }
@@ -69,6 +80,10 @@ impl WindowLister for NativeWindows {
 
     fn list_windows(&self) -> Vec<WindowInfo> {
         windows::list_windows()
+    }
+
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        windows::cursor_position()
     }
 }
 

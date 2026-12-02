@@ -79,7 +79,7 @@ pub fn monitor(
         height,
         scale_factor,
         is_primary: id == 1,
-        rgba: vec![0; width as usize * height as usize * 4],
+        rgba: std::sync::Arc::new(vec![0; width as usize * height as usize * 4]),
     }
 }
 

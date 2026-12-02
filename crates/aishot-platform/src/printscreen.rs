@@ -148,8 +148,8 @@ pub fn restore(previous: Previous) -> std::io::Result<()> {
 }
 
 pub const ASK_TITLE: &str = "AIShot: use the Print Screen key?";
-pub const ASK_TEXT: &str = "Windows currently opens its own Snipping Tool when you press Print Screen, so AIShot can't receive the key.\n\nTurn off that Windows setting so Print Screen opens AIShot?\n\n• You can change this back any time in AIShot Settings or in Windows Settings > Bluetooth & devices > Keyboard.\n• Win+Shift+S still opens the Snipping Tool.\n• Win+Shift+A opens AIShot even if you choose No.";
-pub const DONE_TEXT: &str = "Done. If Print Screen still opens the Snipping Tool, sign out of Windows and back in once.\n\nUntil then, Win+Shift+A opens AIShot.";
+pub const ASK_TEXT: &str = "Windows currently opens its own Snipping Tool when you press Print Screen, so AIShot can't receive the key.\n\nTurn off that Windows setting so Print Screen opens AIShot?\n\n• You can change this back any time in AIShot Settings or in Windows Settings > Bluetooth & devices > Keyboard.\n• Win+Shift+S still opens the Snipping Tool.\n• Win+Shift+A (or Ctrl+Alt+A) opens AIShot even if you choose No.";
+pub const DONE_TEXT: &str = "Done. If Print Screen still opens the Snipping Tool, sign out of Windows and back in once.\n\nUntil then, Win+Shift+A (or Ctrl+Alt+A) opens AIShot.";
 
 /// Ask the user (native dialog) whether AIShot may take the key.
 pub fn ask_permission() -> bool {

@@ -11,6 +11,7 @@ publish = false
 aishot-core = { path = "../aishot-core" }
 serde.workspace = true
 thiserror.workspace = true
+dirs.workspace = true
 xcap.workspace = true
 image.workspace = true
 global-hotkey.workspace = true
@@ -20,3 +21,6 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 uiautomation.workspace = true
 windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -59,6 +59,23 @@ pub fn list_windows() -> Vec<WindowInfo> {
     }
 }
 
+/// Mouse position in physical virtual-desktop pixels.
+pub fn cursor_position() -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetPhysicalCursorPos;
+        let mut p = POINT { x: 0, y: 0 };
+        // SAFETY: GetPhysicalCursorPos writes into the provided POINT.
+        let ok = unsafe { GetPhysicalCursorPos(&mut p) };
+        (ok != 0).then_some((p.x, p.y))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 fn xcap_fallback_windows() -> Vec<WindowInfo> {
     let Ok(wins) = xcap::Window::all() else {

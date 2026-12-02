@@ -140,15 +140,28 @@ pub enum PrintScreenChoice {
     Declined,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     pub motion: MotionPreference,
+    /// Start AIShot (in the tray) when the user signs in. On by default.
+    pub start_with_os: bool,
     pub print_screen: PrintScreenChoice,
     /// Windows' `PrintScreenKeyForSnippingEnabled` value before AIShot changed it, so it can be
     /// restored (absent = the value didn't exist).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub print_screen_previous: Option<u32>,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            motion: MotionPreference::default(),
+            start_with_os: true,
+            print_screen: PrintScreenChoice::default(),
+            print_screen_previous: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

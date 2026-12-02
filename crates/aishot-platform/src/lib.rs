@@ -3,8 +3,12 @@
 //! Each service sits behind a trait in [`traits`], so the ask pipeline can run with the
 //! [`mock`] implementations in tests on any OS.
 
+pub mod autostart;
 pub mod hotkey;
+pub mod instance;
 pub mod mock;
+pub mod motion;
+pub mod permissions;
 pub mod printscreen;
 pub mod screen;
 pub mod selection;
