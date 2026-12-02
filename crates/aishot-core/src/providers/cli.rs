@@ -17,6 +17,11 @@ use crate::process;
 /// No output at all for this long = the CLI is stuck (login prompt, update prompt, ...)
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest stdout line accepted from a CLI (a whole answer in one JSON event fits easily).
+const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Total answer text kept; anything beyond is dropped with a note.
+const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 pub struct CliProvider {
     pub id: CliId,
@@ -48,6 +53,7 @@ pub const FORBIDDEN_FLAGS: &[&str] = &[
     "--full-auto",
     "--approve-for-me",
     "--allow-all-tools",
+    "--always-approve",
     "--allow-all",
     "--trust-all-tools",
     "--trust",
@@ -105,6 +111,13 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
     };
     let mut a: Vec<String> = Vec::new();
     let push = |a: &mut Vec<String>, xs: &[&str]| a.extend(xs.iter().map(|x| x.to_string()));
+    // Explicit choice wins; otherwise "fast" means low effort. Only CLIs that support an effort
+    // flag get one (see `caps::cli_capabilities`).
+    let wanted = req
+        .effort
+        .or(req.fast.then_some(crate::config::Effort::Low));
+    let effort =
+        wanted.and_then(|e| super::caps::effort_for(&super::caps::cli_capabilities(id), e));
     match id {
         CliId::ClaudeCode => {
             push(
@@ -136,8 +149,8 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
                     },
                 ],
             );
-            if req.fast {
-                push(&mut a, &["--effort", "low"]);
+            if let Some(e) = effort {
+                push(&mut a, &["--effort", e.as_str()]);
             }
             if !req.resume_id.is_empty() {
                 push(&mut a, &["--resume", &req.resume_id]);
@@ -161,13 +174,12 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
             // before the `resume` subcommand, so the read-only sandbox applies to every turn.
             push(&mut a, &["exec"]);
             if req.fast {
+                push(&mut a, &["--ignore-user-config"]);
+            }
+            if let Some(e) = effort {
                 push(
                     &mut a,
-                    &[
-                        "--ignore-user-config",
-                        "-c",
-                        "model_reasoning_effort=\"low\"",
-                    ],
+                    &["-c", &format!("model_reasoning_effort=\"{}\"", e.as_str())],
                 );
             }
             push(
@@ -193,6 +205,9 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
         CliId::Antigravity => {
             if !req.model.is_empty() {
                 a.push(format!("--model={}", req.model));
+            }
+            if let Some(e) = effort {
+                a.push(format!("--effort={}", e.as_str()));
             }
             push(
                 &mut a,
@@ -239,21 +254,28 @@ pub fn build_invocation(id: CliId, req: &TurnRequest) -> (Vec<String>, Option<St
             (a, None)
         }
         CliId::Grok => {
+            // docs.x.ai/build/cli/headless-scripting: `-p` prompt, `--output-format streaming-json`
+            // (newline-delimited events), `-r` resume, `--cwd`, `--no-auto-update` for scripts.
+            // `--always-approve` is never passed, so tools that need approval are refused.
             push(
                 &mut a,
                 &[
+                    "--no-auto-update",
+                    "--no-alt-screen",
                     "--output-format",
-                    "streaming-messages-json",
-                    "--include-partial-messages",
+                    "streaming-json",
                 ],
             );
             if !req.model.is_empty() {
                 push(&mut a, &["-m", &req.model]);
             }
-            for p in &images {
-                if let Some(d) = p.parent() {
-                    push(&mut a, &["--add-dir", &d.display().to_string()]);
-                }
+            if !req.resume_id.is_empty() {
+                push(&mut a, &["-r", &req.resume_id]);
+            }
+            // Images live in the per-ask capture folder; the prompt names them by path and the
+            // working directory is that folder, so the agent can read them and nothing else.
+            if let Some(dir) = images.first().and_then(|p| p.parent()) {
+                push(&mut a, &["--cwd", &dir.display().to_string()]);
             }
             a.push("-p".into());
             a.push(argv_prompt(format!("{image_note}{}", req.prompt)));
@@ -362,13 +384,26 @@ impl Provider for CliProvider {
                 let _ = pipe.shutdown().await;
             });
         }
-        let mut stderr = child.stderr.take().expect("piped");
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            let _ = child.kill().await;
+            return Err(AiError::new(
+                ErrorKind::Internal,
+                format!("{} could not be started.", s.display_name),
+                "Try again.",
+            ));
+        };
+        // Keep the first 64 KB of stderr for error messages and discard the rest, so a chatty
+        // CLI can neither fill memory nor block on a full pipe.
         let stderr_task = tokio::spawn(async move {
-            let mut buf = String::new();
-            let _ = stderr.read_to_string(&mut buf).await;
-            buf
+            let mut stderr = stderr;
+            let mut kept = Vec::new();
+            let _ = (&mut stderr)
+                .take(MAX_STDERR_BYTES)
+                .read_to_end(&mut kept)
+                .await;
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            String::from_utf8_lossy(&kept).into_owned()
         });
-        let stdout = child.stdout.take().expect("piped");
         let mut lines = BufReader::new(stdout).lines();
 
         let parse = parser(self.id);
@@ -380,19 +415,20 @@ impl Provider for CliProvider {
         let mut final_text: Option<String> = None;
         let mut error: Option<String> = None;
 
+        let deadline = tokio::time::Instant::now() + TOTAL_TIMEOUT;
         loop {
-            if t0.elapsed() > TOTAL_TIMEOUT {
-                let _ = child.kill().await;
-                return Err(AiError::new(
-                    ErrorKind::Timeout,
-                    format!("{} took too long.", s.display_name),
-                    "Try again or pick a faster model.",
-                ));
-            }
             tokio::select! {
                 _ = cancel.cancelled() => {
                     let _ = child.kill().await;
                     return Err(AiError::cancelled());
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    let _ = child.kill().await;
+                    return Err(AiError::new(
+                        ErrorKind::Timeout,
+                        format!("{} took too long.", s.display_name),
+                        "Try again or pick a faster model.",
+                    ));
                 }
                 next = tokio::time::timeout(IDLE_TIMEOUT, lines.next_line()) => {
                     match next {
@@ -401,6 +437,11 @@ impl Provider for CliProvider {
                             return Err(AiError::new(ErrorKind::Timeout, format!("{} stopped responding.", s.display_name), format!("It may be waiting for sign-in; run `{}` once, then retry.", s.login_hint)));
                         }
                         Ok(Ok(Some(line))) => {
+                            if line.len() > MAX_LINE_BYTES || streamed.len() > MAX_ANSWER_BYTES {
+                                let _ = child.kill().await;
+                                error = Some(format!("{} sent more output than AIShot accepts.", s.display_name));
+                                break;
+                            }
                             let line = line.trim();
                             if line.is_empty() { continue; }
                             let r = parse(line);
@@ -500,8 +541,11 @@ mod tests {
             .iter()
             .all(|b| b["type"] == "text"));
 
-        let (a, _) = build_invocation(CliId::Grok, &req("grok-4.6"));
-        assert!(a.contains(&"streaming-messages-json".to_string()));
+        let (a, _) = build_invocation(CliId::Grok, &req("grok-4.7"));
+        let fmt = a.iter().position(|x| x == "--output-format").unwrap();
+        assert_eq!(a[fmt + 1], "streaming-json");
+        assert!(a.contains(&"--no-auto-update".to_string()));
+        assert!(!a.iter().any(|x| x == "--always-approve"));
         assert_eq!(a.last().unwrap(), "explain");
     }
 
@@ -549,6 +593,22 @@ mod tests {
         let resume = a.iter().position(|x| x == "resume").unwrap();
         assert!(resume < image, "images go after resume");
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "-".to_string()]);
+    }
+
+    #[test]
+    fn effort_reaches_clis_that_support_it_only() {
+        let mut r = req("m");
+        r.fast = false;
+        r.effort = Some(crate::config::Effort::High);
+        let (a, _) = build_invocation(CliId::ClaudeCode, &r);
+        let i = a.iter().position(|x| x == "--effort").unwrap();
+        assert_eq!(a[i + 1], "high");
+        let (a, _) = build_invocation(CliId::Codex, &r);
+        assert!(a.iter().any(|x| x == "model_reasoning_effort=\"high\""));
+        let (a, _) = build_invocation(CliId::Antigravity, &r);
+        assert!(a.contains(&"--effort=high".to_string()));
+        let (a, _) = build_invocation(CliId::Grok, &r);
+        assert!(!a.iter().any(|x| x.contains("effort")));
     }
 
     #[test]

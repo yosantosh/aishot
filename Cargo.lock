@@ -239,6 +239,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "uiautomation",
+ "uuid",
 ]
 
 [[package]]
@@ -249,6 +250,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
  "futures-util",
+ "hex",
  "image",
  "keyring",
  "once_cell",
@@ -258,12 +260,14 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "which 7.0.3",
  "zip",
 ]

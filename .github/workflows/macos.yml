@@ -1,10 +1,9 @@
 # macOS release build + .dmg artifact. Tests run on every push in ci.yml; this packaging
-# workflow runs on main and on demand (`.\scripts\cs-build.cmd -Action ci-mac`).
+# workflow runs only on demand (`.\scripts\cs-build.cmd -Action ci-mac`).
 name: macOS release
 
 on:
-  push:
-    branches: [main]
+  # Manual only until signed releases (Phase 20); macOS tests run on every push in ci.yml.
   workflow_dispatch:
     inputs:
       universal:

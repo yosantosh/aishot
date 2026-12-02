@@ -210,6 +210,11 @@ pub fn grok(line: &str) -> LineResult {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return r;
     };
+    // `streaming-json` events may be JSON-RPC notifications: {"method":"session/update","params":{...}}.
+    let v = match v.get("params") {
+        Some(p) if v.get("method").is_some() => p.clone(),
+        _ => v,
+    };
     r.resume_id = s(&v, "session_id").or_else(|| s(&v, "sessionId"));
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
         "error" => r.error = s(&v, "message").or_else(|| Some(line.to_string())),
@@ -361,5 +366,11 @@ mod tests {
             .as_deref(),
             Some("acp")
         );
+        // `streaming-json` wraps ACP updates in a session/update notification.
+        let wrapped = grok(
+            r#"{"method":"session/update","params":{"sessionId":"g-9","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+        );
+        assert_eq!(wrapped.delta.as_deref(), Some("hi"));
+        assert_eq!(wrapped.resume_id.as_deref(), Some("g-9"));
     }
 }

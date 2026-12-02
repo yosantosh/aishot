@@ -9,6 +9,14 @@ use aishot_core::db::Db;
 use aishot_core::engine::Engine;
 use aishot_core::providers::{Cancel, TurnEvent, TurnRequest};
 
+const USAGE: &str = "Usage: aishot <command>
+  status                 provider status (Synced / Install / Sign in)
+  models [provider]      models a provider offers
+  local                  this PC's GPU/RAM and the local models that fit (Ollama, llama.cpp)
+  install-plan <cli>     the exact install command for a CLI provider, without running it
+  history [query]        recent asks
+  ask <prompt>           ask the default provider";
+
 #[tokio::main]
 async fn main() {
     aishot_core::logging::init();
@@ -83,17 +91,83 @@ async fn main() {
                 fast: true,
                 ..Default::default()
             };
+            let t0 = std::time::Instant::now();
             let res = engine
                 .ask(&sid, &pid, req, &prompt, tx, Cancel::never())
                 .await;
             let _ = printer.await;
-            if let Err(e) = res {
-                eprintln!("\nError: {e}");
-                std::process::exit(1);
+            match res {
+                Ok(out) => eprintln!(
+                    "[{pid}] first token {} ms, total {} ms",
+                    out.first_token_ms.map_or("-".into(), |m| m.to_string()),
+                    t0.elapsed().as_millis()
+                ),
+                Err(e) => {
+                    eprintln!("\nError: {e}");
+                    std::process::exit(1);
+                }
             }
         }
+        Some("local") => {
+            // Hardware probe + which local vision models fit, for Ollama and llama.cpp.
+            let hw = aishot_core::local::probe().await;
+            let data_dir = aishot_core::db::data_dir();
+            let ollama = aishot_core::local::Ollama::default();
+            let (ollama_state, ollama_err) = aishot_core::setup::ollama_state(&ollama, &hw).await;
+            let budget = hw.model_budget_mb();
+            let llama_models: Vec<_> = aishot_core::local::llamacpp::fitting(budget)
+                .into_iter()
+                .map(|m| {
+                    serde_json::json!({
+                        "id": m.id,
+                        "name": m.name,
+                        "download_gb": (m.download_bytes() as f64 / 1e9 * 10.0).round() / 10.0,
+                        "downloaded": aishot_core::local::llamacpp::is_downloaded(&data_dir, m),
+                    })
+                })
+                .collect();
+            let out = serde_json::json!({
+                "hardware": hw,
+                "model_budget_gb": (budget as f64 / 1024.0 * 10.0).round() / 10.0,
+                "ollama": {
+                    "state": ollama_state.label(),
+                    "error": ollama_err.map(|e| e.to_string()),
+                    "install": aishot_core::setup::local_install_plan(aishot_core::setup::LocalEngine::Ollama),
+                    "recommended": aishot_core::local::recommend(&hw),
+                },
+                "llama_cpp": {
+                    "state": aishot_core::setup::llamacpp_state(&data_dir, &hw, false).label(),
+                    "install": aishot_core::setup::local_install_plan(aishot_core::setup::LocalEngine::LlamaCpp),
+                    "models_that_fit": llama_models,
+                },
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        }
+        Some("install-plan") => {
+            // What Install would run for a CLI provider, without running it.
+            let Some(id) = args
+                .get(1)
+                .and_then(|k| aishot_core::cli_registry::CliId::from_key(k))
+            else {
+                eprintln!(
+                    "Usage: aishot install-plan <opencode|claude|codex|antigravity|grok|copilot>"
+                );
+                std::process::exit(2);
+            };
+            let spec = aishot_core::cli_registry::spec(id);
+            let plan = aishot_core::setup::install_plan(
+                spec.install_methods(aishot_core::cli_registry::Os::current()),
+            );
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plan).unwrap_or_default()
+            );
+        }
+        Some("--help") | Some("-h") | Some("help") => {
+            println!("{USAGE}");
+        }
         Some(other) => {
-            eprintln!("Unknown command '{other}'. Try: status | models [provider] | history [query] | ask <prompt>");
+            eprintln!("Unknown command '{other}'.\n{USAGE}");
             std::process::exit(2);
         }
     }

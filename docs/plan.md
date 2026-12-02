@@ -154,7 +154,8 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
   | Claude Code | CLI | `claude -p --output-format stream-json` | official `install.ps1` / `install.sh`, npm fallback | `claude` browser login |
   | Antigravity | CLI | `agy -p --output-format stream-json`, `--model`, `--effort low..max`; persistent `--input-format stream-json` session for follow-ups | `irm https://antigravity.google/cli/install.ps1 \| iex` / `install.sh` | interactive `agy` once |
   | Grok Build | CLI | `grok -p --output-format streaming-json` | `irm https://x.ai/cli/install.ps1 \| iex` / `install.sh` | browser, `grok login --device-auth`, or `XAI_API_KEY` |
-  | Local models | Ollama (default) | OpenAI-compatible `http://127.0.0.1:11434/v1` | official installer (winget `Ollama.Ollama` / brew) | none |
+  | Local models | Ollama | OpenAI-compatible `http://127.0.0.1:11434/v1` | winget `Ollama.Ollama` / brew / official script | none |
+  | Local models | llama.cpp (founder request) | `llama-server` started by AIShot on a random loopback port, OpenAI-compatible `/v1` with images via `--mmproj` | winget `ggml.llamacpp` / brew `llama.cpp` | none |
   | Custom | OpenAI-compatible API | `/v1/chat/completions` streaming | none | base URL + API key (keyring) |
 
 - **Scope**:

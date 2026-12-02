@@ -18,6 +18,7 @@ pub mod engine;
 pub mod error;
 pub mod images;
 pub mod layout;
+pub mod local;
 pub mod logging;
 pub mod models;
 pub mod process;
@@ -25,5 +26,6 @@ pub mod prompt;
 pub mod providers;
 pub mod secrets;
 pub mod security;
+pub mod setup;
 
 pub use error::{AiError, AiResult, ErrorKind};

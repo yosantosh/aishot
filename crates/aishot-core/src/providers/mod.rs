@@ -1,6 +1,7 @@
 //! LLM providers: CLI agents (OpenCode, Claude Code, Codex, Antigravity, Grok, Copilot) and
 //! OpenAI-compatible HTTP APIs (OpenAI, OpenRouter, Groq, Gemini, Ollama, LM Studio, custom).
 
+pub mod caps;
 pub mod cli;
 pub mod openai_compat;
 pub mod stream;
@@ -43,6 +44,8 @@ pub struct TurnRequest {
     pub max_tokens: u32,
     /// Prefer low latency: lower reasoning effort, no agent tools, skip heavy user config
     pub fast: bool,
+    /// Reasoning effort picked by the user; `None` = provider default.
+    pub effort: Option<crate::config::Effort>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

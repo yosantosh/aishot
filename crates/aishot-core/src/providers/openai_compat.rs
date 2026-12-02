@@ -81,7 +81,46 @@ pub const PRESETS: &[Preset] = &[
         default_model: "",
         needs_key: false,
     },
+    // The real port and key are set each time AIShot starts llama-server (local::llamacpp).
+    Preset {
+        key: "llamacpp",
+        name: "llama.cpp (Local)",
+        base_url: "http://127.0.0.1:0/v1",
+        default_model: "",
+        needs_key: false,
+    },
 ];
+
+/// Check a user-entered base URL for a custom OpenAI-compatible provider. Remote servers must use
+/// HTTPS (screenshots and keys are sent there); plain HTTP is allowed only on this machine.
+pub fn validate_base_url(url: &str) -> AiResult<String> {
+    let url = url.trim().trim_end_matches('/');
+    let bad = |fix: &str| {
+        Err(AiError::new(
+            ErrorKind::Config,
+            "That base URL isn't valid.",
+            fix,
+        ))
+    };
+    if url.len() > 300 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return bad("Paste the full URL, for example https://api.example.com/v1.");
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        if rest.is_empty() || rest.starts_with('/') || rest.contains('@') {
+            return bad("Paste the full URL, for example https://api.example.com/v1.");
+        }
+        return Ok(url.to_string());
+    }
+    if url.starts_with("http://") {
+        if crate::local::ollama::is_loopback_url(url) {
+            return Ok(url.to_string());
+        }
+        return bad(
+            "Use https:// for servers on other machines; http:// is only allowed for localhost.",
+        );
+    }
+    bad("The URL must start with https:// (or http://localhost for a local server).")
+}
 
 pub struct OpenAiCompat {
     pub id: String,
@@ -118,8 +157,18 @@ impl OpenAiCompat {
     }
 }
 
-fn image_part(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
+/// Longest SSE line accepted; real lines are a few KB.
+const MAX_SSE_LINE: usize = 1024 * 1024;
+/// Time to wait for response headers (local models may need to load first).
+const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Screenshots are prepared as JPEGs well under this; anything bigger is skipped.
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+async fn image_part(path: &Path) -> Option<Value> {
+    if tokio::fs::metadata(path).await.ok()?.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = tokio::fs::read(path).await.ok()?;
     let mime = match path
         .extension()
         .and_then(|e| e.to_str())
@@ -195,7 +244,12 @@ impl Provider for OpenAiCompat {
         if !req.system.is_empty() {
             messages.push(json!({"role":"system","content": req.system}));
         }
-        let mut content: Vec<Value> = req.images.iter().filter_map(|p| image_part(p)).collect();
+        let mut content: Vec<Value> = Vec::new();
+        for p in &req.images {
+            if let Some(part) = image_part(p).await {
+                content.push(part);
+            }
+        }
         if content.is_empty() {
             messages.push(json!({"role":"user","content": req.prompt}));
         } else {
@@ -206,6 +260,9 @@ impl Provider for OpenAiCompat {
         if req.max_tokens > 0 {
             body["max_tokens"] = json!(req.max_tokens);
         }
+        if let Some(effort) = req.effort {
+            body["reasoning_effort"] = json!(effort.as_str());
+        }
 
         let t0 = Instant::now();
         let send = self
@@ -213,9 +270,19 @@ impl Provider for OpenAiCompat {
             .header("Accept", "text/event-stream")
             .json(&body)
             .send();
+        // A server that accepts the connection but never answers must not hang the popup.
         let resp = tokio::select! {
             _ = cancel.cancelled() => return Err(AiError::cancelled()),
-            r = send => r.map_err(|e| AiError::classify(&self.name, "", &e.to_string()))?,
+            r = tokio::time::timeout(FIRST_BYTE_TIMEOUT, send) => match r {
+                Err(_) => {
+                    return Err(AiError::new(
+                        ErrorKind::Timeout,
+                        format!("{} didn't answer.", self.name),
+                        "Try again, or pick a different model.",
+                    ))
+                }
+                Ok(r) => r.map_err(|e| AiError::classify(&self.name, "", &e.to_string()))?,
+            },
         };
         let status = resp.status().as_u16();
         if status >= 400 {
@@ -224,7 +291,8 @@ impl Provider for OpenAiCompat {
         }
 
         let mut out = TurnOutput::default();
-        let mut buf = String::new();
+        // Raw bytes, so a UTF-8 character split across two network chunks is decoded intact.
+        let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
         'outer: loop {
             let chunk = tokio::select! {
@@ -243,9 +311,17 @@ impl Provider for OpenAiCompat {
                 Ok(Some(Err(e))) => return Err(AiError::classify(&self.name, "", &e.to_string())),
                 Ok(Some(Ok(b))) => b,
             };
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(nl) = buf.find('\n') {
-                let line: String = buf.drain(..=nl).collect();
+            buf.extend_from_slice(&chunk);
+            if buf.len() > MAX_SSE_LINE {
+                return Err(AiError::new(
+                    ErrorKind::InvalidResponse,
+                    format!("{} sent a malformed stream.", self.name),
+                    "Try again, or check the Base URL.",
+                ));
+            }
+            while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = buf.drain(..=nl).collect();
+                let line = String::from_utf8_lossy(&raw);
                 let line = line.trim();
                 let Some(data) = line.strip_prefix("data:") else {
                     continue;

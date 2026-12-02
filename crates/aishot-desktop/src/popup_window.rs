@@ -309,6 +309,8 @@ impl PopupWindow {
             resume_id: String::new(),
             max_tokens: 0,
             fast: prefs.style == aishot_core::prompt::AnswerStyle::Fast,
+            // The effort selector arrives with the overlay toolbar (Phase 17).
+            effort: None,
         };
 
         self.state.runtime.spawn(async move {

@@ -147,6 +147,55 @@ impl Engine {
         rows
     }
 
+    /// Add a custom OpenAI-compatible provider: any base URL (validated: HTTPS, or HTTP only on
+    /// localhost), a display name, an optional default model, and an optional API key (keychain).
+    pub fn add_custom_provider(
+        &self,
+        name: &str,
+        base_url: &str,
+        default_model: &str,
+        api_key: &str,
+    ) -> AiResult<String> {
+        let base_url = crate::providers::openai_compat::validate_base_url(base_url)?;
+        let name: String = name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        if name.is_empty() {
+            return Err(AiError::new(
+                ErrorKind::Config,
+                "Give the provider a name.",
+                "",
+            ));
+        }
+        let id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+        self.db
+            .upsert_provider(&ProviderConfig {
+                id: id.clone(),
+                kind: "openai_compat".into(),
+                display_name: name,
+                base_url,
+                default_model: default_model.trim().into(),
+                extra: serde_json::json!({"preset": "custom", "requires_api_key": !api_key.trim().is_empty()}),
+                enabled: true,
+                sort_order: 80,
+            })
+            .map_err(db_err)?;
+        if !api_key.trim().is_empty() {
+            crate::secrets::set(&id, api_key.trim()).map_err(|e| {
+                AiError::new(
+                    ErrorKind::Config,
+                    "Couldn't save the API key.",
+                    "Check the system keychain is available.",
+                )
+                .with_detail(e.to_string())
+            })?;
+        }
+        Ok(id)
+    }
+
     /// Add an OpenAI-compatible API provider from a preset (Groq, Gemini, OpenRouter, xAI, ...).
     pub fn add_api_provider(&self, preset_key: &str, api_key: &str) -> AiResult<String> {
         let p = PRESETS
@@ -264,9 +313,12 @@ impl Engine {
                 .map_err(db_err)?;
         }
         if req.resume_id.is_empty() {
+            // A resume id belongs to the provider that created it; after switching provider the
+            // follow-up starts a new provider session.
             req.resume_id = self
                 .db
                 .session(session_id)
+                .filter(|s| s.provider_id == provider_id)
                 .map(|s| s.provider_session_id)
                 .unwrap_or_default();
         }
@@ -277,7 +329,15 @@ impl Engine {
             .db
             .add_message(session_id, "assistant", "", "streaming")
             .map_err(db_err)?;
-        let provider = self.provider(provider_id)?;
+        let provider = match self.provider(provider_id) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = self
+                    .db
+                    .finish_message(msg_id, "", "error", 0, &e.to_string());
+                return Err(e);
+            }
+        };
         match provider.run_turn(req, events, cancel).await {
             Ok(out) => {
                 let _ = self
@@ -324,4 +384,55 @@ fn db_err(e: rusqlite::Error) -> AiError {
         "Check free disk space, then try again.",
     )
     .with_detail(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::{Cancel, TurnRequest};
+
+    fn engine() -> (tempfile::TempDir, Engine) {
+        let d = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(&d.path().join("h.db")).unwrap());
+        (d, Engine::new(db))
+    }
+
+    #[tokio::test]
+    async fn unknown_provider_does_not_leave_a_streaming_message() {
+        let (_d, e) = engine();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = e
+            .ask(
+                "s1",
+                "no-such-provider",
+                TurnRequest::default(),
+                "hi",
+                tx,
+                Cancel::never(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Config);
+        let s = e.db.session("s1").unwrap();
+        assert!(s.messages.iter().all(|m| m.status != "streaming"));
+    }
+
+    #[test]
+    fn custom_provider_needs_https_unless_local() {
+        let (_d, e) = engine();
+        assert!(e
+            .add_custom_provider("Mine", "http://example.com/v1", "", "")
+            .is_err());
+        assert!(e
+            .add_custom_provider("", "https://example.com/v1", "", "")
+            .is_err());
+        let id = e
+            .add_custom_provider("Mine", "https://api.example.com/v1/", "m1", "")
+            .unwrap();
+        let cfg = e.db.provider(&id).unwrap();
+        assert_eq!(cfg.base_url, "https://api.example.com/v1");
+        assert!(e
+            .add_custom_provider("Local", "http://127.0.0.1:8080/v1", "", "")
+            .is_ok());
+    }
 }

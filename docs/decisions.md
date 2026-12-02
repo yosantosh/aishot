@@ -59,5 +59,15 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - CLI agents are never started with permission-bypass flags; a test enforces it for every CLI.
 - Redaction uses fixed patterns (known key prefixes, `password: x`, Luhn-checked card numbers, OTP wording) rather than entropy guessing, to avoid removing normal text like hashes in code the user asks about. Users can add their own protected apps and title words.
 
+## D14 (2026-12-02) Providers and local models (Phase 5)
+- One status model for every Settings row (`aishot-core::setup`): Synced, Not installed, Not signed in, Needs API key, No model yet, Stopped, Not supported on this PC, Error; each state has one button. Install shows the exact command and its source domain before it runs.
+- Grok Build and Antigravity now use their official installers (`x.ai/cli/install.ps1|sh`, `antigravity.google/cli/install.ps1|sh`). Grok headless uses the documented `-p`, `--output-format streaming-json`, `-r`, `--cwd`, `--no-auto-update`, and never `--always-approve`.
+- **Two local engines, user's choice**: Ollama (background service, own model library) and llama.cpp (no service; AIShot downloads pinned GGUF + mmproj files from `ggml-org` on Hugging Face with SHA-256 checks and starts `llama-server` on a random loopback port with a random API key and `--offline`). llama.cpp was added on founder request; it is lighter (no always-on service) and suits low-end PCs.
+- Hardware probe (`nvidia-smi`, Windows video controllers, `sysctl`/`/proc/meminfo`, Apple Silicon unified memory) decides which local models are offered. On this dev PC (7 GB RAM, AMD R4 iGPU) only the 2B models fit, with a CPU-speed warning.
+- Effort (low/medium/high) reaches Claude Code (`--effort`), Codex (`model_reasoning_effort`), Antigravity (`--effort=`), and APIs (`reasoning_effort`); the selector is hidden for CLIs without one.
+- Custom OpenAI-compatible providers: any base URL, HTTPS required unless the server is on localhost.
+- Persistent CLI sessions (pre-warm) are deferred to Phase 18, where follow-ups are built and first-token time can be measured end to end.
+- The macOS release workflow is manual-only until signed releases (Phase 20); `ci.yml` already tests macOS on every push.
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.
