@@ -16,6 +16,7 @@ pub mod db;
 pub mod doc_context;
 pub mod engine;
 pub mod error;
+pub mod history;
 pub mod images;
 pub mod layout;
 pub mod local;

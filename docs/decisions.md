@@ -69,5 +69,15 @@ Short records of decisions. Newest last. Format: date, decision, reason, consequ
 - Persistent CLI sessions (pre-warm) are deferred to Phase 18, where follow-ups are built and first-token time can be measured end to end.
 - The macOS release workflow is manual-only until signed releases (Phase 20); `ci.yml` already tests macOS on every push.
 
+## D15 (2026-12-02) Storage, history, and screenshots (Phase 6)
+- `history.db` gets versioned migrations (`PRAGMA user_version`, now 2). They only add columns (`app_name`, `thumb_image_path`, `context_json`) and an index, so a database made by the Linux daemon upgrades in place and the daemon keeps working. Each migration is one transaction, and a half-applied one is finished on the next start. Verified on this PC's real `history.db`.
+- History screenshots (E19): full screenshot, crop, and a 320 px thumbnail per ask, re-encoded as JPEG in `<data dir>/history/<session id>/` on a background thread. Stored copies are capped at 1600 px. Images are decoded with size and memory limits.
+- Storage cap (default 2 GB) removes the oldest unpinned screenshots first and keeps the text. Retention (`privacy.retention_days`, default off) deletes old unpinned sessions. Orphan screenshot folders are swept at startup. All of this runs off the UI thread.
+- Delete removes rows, the search entry, and only files inside AIShot's own history folder (paths the Linux daemon stored elsewhere are never deleted). Delete-all also checkpoints and vacuums the database so deleted text doesn't remain in free pages.
+- Nothing is stored for protected apps or when screenshot history is off; "incognito ask" uses the same `skip` path and gets its button in Phase 18.
+- History filters: search, app, provider, date, pinned (`Db::history`); the History window adopts them in Phase 19.
+- Print Screen: Windows 11 gives the key to the Snipping Tool (`HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled`). Founder decision: keep PrtScr as the default. AIShot asks once, sets the value to 0, and stores the old value so Settings can restore it. Win+Shift+A always works. Shortcuts another app holds are recorded for Settings.
+- Encrypted history (SQLCipher) is not used: the data folder is per-user, and full-disk encryption (BitLocker/FileVault) protects the disk. Reconsider if a "lock history" feature is requested.
+
 ## D8 (2026-12-02) Rebuild on top of audited code
 - Phase 1 audit (`docs/audit.md`) marks each file keep/fix/rewrite. Later phases rework code in place instead of deleting the tree.

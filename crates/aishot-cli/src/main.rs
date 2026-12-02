@@ -14,7 +14,10 @@ const USAGE: &str = "Usage: aishot <command>
   models [provider]      models a provider offers
   local                  this PC's GPU/RAM and the local models that fit (Ollama, llama.cpp)
   install-plan <cli>     the exact install command for a CLI provider, without running it
-  history [query]        recent asks
+  history [query]        recent asks (with app and screenshot thumbnail)
+  history usage          screenshot storage used and schema version
+  history delete <id>    delete one ask and its screenshots
+  history clear --yes    delete all history and screenshots
   ask <prompt>           ask the default provider";
 
 #[tokio::main]
@@ -60,12 +63,52 @@ async fn main() {
             }
         }
         Some("history") => {
-            let query = args.get(1).map(String::as_str).unwrap_or("");
-            let items = engine.db.list_session_summaries(query, 20);
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&items).unwrap_or_default()
-            );
+            let data_dir = aishot_core::db::data_dir();
+            let store = aishot_core::history::HistoryStore::new(Arc::clone(&engine.db), &data_dir);
+            match args.get(1).map(String::as_str) {
+                Some("usage") => {
+                    let out = serde_json::json!({
+                        "screenshots_mb": (store.usage_bytes() as f64 / 1_048_576.0 * 10.0).round() / 10.0,
+                        "schema_version": engine.db.schema_version(),
+                        "apps": engine.db.history_apps(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                }
+                Some("delete") => {
+                    let Some(id) = args.get(2) else {
+                        eprintln!("Usage: aishot history delete <session-id>");
+                        std::process::exit(2);
+                    };
+                    if let Err(e) = store.delete(id) {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                    println!("Deleted {id}.");
+                }
+                Some("clear") => {
+                    if args.get(2).map(String::as_str) != Some("--yes") {
+                        eprintln!("This deletes all history and screenshots. Run `aishot history clear --yes` to confirm.");
+                        std::process::exit(2);
+                    }
+                    if let Err(e) = store.delete_all() {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                    println!("History cleared.");
+                }
+                _ => {
+                    let query = args[1..].join(" ");
+                    let items = engine.db.history(&aishot_core::db::HistoryFilter {
+                        query,
+                        limit: 20,
+                        ..Default::default()
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&items).unwrap_or_default()
+                    );
+                }
+            }
         }
         Some("ask") => {
             let prompt = args[1..].join(" ");

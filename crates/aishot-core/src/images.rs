@@ -92,6 +92,9 @@ pub fn prepare_rgba_screenshot(
     let full_path = save_llm_jpeg(&full_dyn, FULL_MAX_SIDE, &work_dir.join("llm_full.jpg")).ok();
 
     let crop_img = if let Some((cx, cy)) = single_click_point {
+        // A click can land on the overlay edge; keep it inside the image.
+        let cx = cx.min(width.saturating_sub(1));
+        let cy = cy.min(height.saturating_sub(1));
         let x0 = cx.saturating_sub(SINGLE_CLICK_CROP_RADIUS);
         let y0 = cy.saturating_sub(SINGLE_CLICK_CROP_RADIUS);
         let x1 = (cx + SINGLE_CLICK_CROP_RADIUS).min(width);
@@ -127,13 +130,25 @@ pub fn prepare_screenshot(
     work_dir: &Path,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let _ = std::fs::create_dir_all(work_dir);
-    let f = image::open(full)
-        .ok()
+    let f = open_bounded(full)
         .and_then(|i| save_llm_jpeg(&i, FULL_MAX_SIDE, &work_dir.join("llm_full.jpg")).ok());
-    let c = image::open(crop)
-        .ok()
+    let c = open_bounded(crop)
         .and_then(|i| save_llm_jpeg(&i, CROP_MAX_SIDE, &work_dir.join("llm_crop.jpg")).ok());
     (f, c)
+}
+
+/// Decode with dimension and memory limits, so a crafted image can't exhaust memory.
+pub fn open_bounded(p: &Path) -> Option<DynamicImage> {
+    let mut reader = image::ImageReader::open(p)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 pub fn is_image(p: &Path) -> bool {
@@ -152,6 +167,15 @@ mod tests {
         let (f, _) = prepare_screenshot(&src, &d.path().join("missing.png"), d.path());
         let out = image::open(f.unwrap()).unwrap();
         assert_eq!(out.dimensions().0.max(out.dimensions().1), FULL_MAX_SIDE);
+    }
+
+    #[test]
+    fn click_outside_the_image_does_not_panic() {
+        let d = tempfile::tempdir().unwrap();
+        let rgba = vec![20u8; 100 * 80 * 4];
+        let prep =
+            prepare_rgba_screenshot(100, 80, rgba, None, Some((5_000, 9_000)), d.path()).unwrap();
+        assert!(prep.crop_path.is_some());
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub struct RegisteredHotkeys {
     pub quick_ask_id: u32,
     pub explain_sel_id: u32,
     pub history_id: u32,
+    /// Shortcuts another app (or Windows) already holds, shown in Settings.
+    pub failed: Vec<&'static str>,
     detector: DoubleTapDetector,
 }
 
@@ -59,9 +61,17 @@ impl RegisteredHotkeys {
         let explain_sel = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyE);
         let history = HotKey::new(Some(Modifiers::META | Modifiers::SHIFT), Code::KeyH);
 
-        for hk in [prtscr, ai_shot, quick_ask, explain_sel, history] {
+        let mut failed = Vec::new();
+        for (name, hk) in [
+            ("Print Screen", prtscr),
+            ("Win+Shift+A", ai_shot),
+            ("Ctrl+Alt+I", quick_ask),
+            ("Ctrl+Alt+E", explain_sel),
+            ("Win+Shift+H", history),
+        ] {
             if let Err(e) = manager.register(hk) {
-                tracing::warn!("Could not register hotkey {:?}: {e}", hk);
+                tracing::warn!("{name} is already used by another app or by Windows: {e}");
+                failed.push(name);
             }
         }
 
@@ -72,6 +82,7 @@ impl RegisteredHotkeys {
             quick_ask_id: quick_ask.id(),
             explain_sel_id: explain_sel.id(),
             history_id: history.id(),
+            failed,
             detector: DoubleTapDetector::new(),
         })
     }

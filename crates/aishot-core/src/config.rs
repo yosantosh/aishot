@@ -127,10 +127,28 @@ pub struct ContextSettings {
     pub profile: ContextProfile,
 }
 
+/// Whether AIShot may take the Print Screen key from the Windows Snipping Tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintScreenChoice {
+    /// Not asked yet: AIShot asks once on first start.
+    #[default]
+    Ask,
+    /// The user agreed; AIShot turned the Windows setting off.
+    Claimed,
+    /// The user said no; Win+Shift+A opens AIShot instead.
+    Declined,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     pub motion: MotionPreference,
+    pub print_screen: PrintScreenChoice,
+    /// Windows' `PrintScreenKeyForSnippingEnabled` value before AIShot changed it, so it can be
+    /// restored (absent = the value didn't exist).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_screen_previous: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +158,8 @@ pub struct PrivacySettings {
     pub save_screenshots: bool,
     /// Cap for stored screenshots; oldest are removed first.
     pub screenshot_storage_mb: u64,
+    /// Delete unpinned history older than this many days (0 = keep forever).
+    pub retention_days: u32,
 }
 
 impl Default for PrivacySettings {
@@ -148,6 +168,7 @@ impl Default for PrivacySettings {
             save_history: true,
             save_screenshots: true,
             screenshot_storage_mb: 2_048,
+            retention_days: 0,
         }
     }
 }

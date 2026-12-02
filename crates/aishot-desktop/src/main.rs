@@ -28,7 +28,7 @@ use crate::theme::apply_aishot_theme;
 
 fn build_tray() -> Option<(tray_icon::TrayIcon, MenuIds)> {
     let menu = Menu::new();
-    let capture = MenuItem::new("AI Capture (PrtScr)", true, None);
+    let capture = MenuItem::new("AI Capture (PrtScr or Win+Shift+A)", true, None);
     let quick = MenuItem::new("Quick Ask (Ctrl+Alt+I)", true, None);
     let explain = MenuItem::new("Explain Selection (Ctrl+Alt+E)", true, None);
     let history = MenuItem::new("History", true, None);
@@ -136,6 +136,31 @@ fn trigger_selection(
     }
 }
 
+/// Print Screen is AIShot's default capture key, but Windows 11 gives it to the Snipping Tool.
+/// Ask once; if the user agrees, turn the Windows setting off and remember the old value.
+fn claim_print_screen_once(config: &mut aishot_core::config::Config, path: &std::path::Path) {
+    use aishot_core::config::PrintScreenChoice;
+    use aishot_platform::printscreen;
+    if config.ui.print_screen != PrintScreenChoice::Ask || !printscreen::snipping_owns_key() {
+        return;
+    }
+    if printscreen::ask_permission() {
+        match printscreen::claim() {
+            Ok(previous) => {
+                config.ui.print_screen = PrintScreenChoice::Claimed;
+                config.ui.print_screen_previous = previous;
+                printscreen::tell_user_done();
+            }
+            Err(e) => tracing::warn!("couldn't change the Print Screen setting: {e}"),
+        }
+    } else {
+        config.ui.print_screen = PrintScreenChoice::Declined;
+    }
+    if let Err(e) = config.save(path) {
+        tracing::warn!("{e}");
+    }
+}
+
 fn main() {
     aishot_core::logging::init();
 
@@ -153,12 +178,12 @@ fn main() {
             gpui_kit::init(cx);
             apply_aishot_theme(cx);
             // `System` follows the OS setting once Phase 7 reads it; until then it means full motion.
-            let config =
-                aishot_core::config::Config::load(&aishot_core::config::Config::default_path())
-                    .unwrap_or_else(|e| {
-                        tracing::warn!("{e}; using default settings");
-                        aishot_core::config::Config::default()
-                    });
+            let config_path = aishot_core::config::Config::default_path();
+            let mut config = aishot_core::config::Config::load(&config_path).unwrap_or_else(|e| {
+                tracing::warn!("{e}; using default settings");
+                aishot_core::config::Config::default()
+            });
+            claim_print_screen_once(&mut config, &config_path);
             cx.set_reduce_motion(
                 config.ui.motion == aishot_core::config::MotionPreference::Reduced,
             );

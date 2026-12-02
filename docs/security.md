@@ -57,6 +57,12 @@ Each rule names the code that enforces it and the test that checks it.
 ### Rendering model output
 - SVG diagrams from the model are rejected if they are over 256 KB, 4,000 elements, or 32 `<use>` references, or contain `<image>`, `<foreignObject>`, `<script>`, a DOCTYPE or entity, CSS `@import`, an `href` that isn't a `#fragment`, or a `url(...)` that isn't a `#fragment`. `usvg` runs with no resources folder and an image resolver that always returns nothing, so it can't read files. The SVG cache is capped at 16 images. `aishot-desktop/src/svg_render.rs`; tests in that file.
 
+### History
+- Screenshots are stored only in `<data dir>/history/` (user-only), never for protected apps, and not at all when screenshot history is off. Session ids must be UUID-like before they name a folder.
+- Deleting a session removes only files inside that folder; files the Linux daemon recorded elsewhere are left alone. Delete-all vacuums the database. `aishot-core/src/history.rs`; tests `files_outside_the_store_are_never_deleted`, `delete_removes_rows_and_files_and_delete_all_clears_everything`, `bad_session_ids_cannot_name_other_folders`.
+- Images are decoded with dimension and memory limits (`images::open_bounded`).
+- No encryption of `history.db` itself (decision D15); rely on per-user folders and OS disk encryption.
+
 ### Logs
 - Default log level is `info` to stderr. Selected text, context, prompts, answers, and keys are never logged at `info` or above. `aishot-core/src/logging.rs`.
 
@@ -69,8 +75,8 @@ Each rule names the code that enforces it and the test that checks it.
 |---|---|
 | Move capture, DB, and keychain calls off the UI thread | 7, 8 |
 | macOS: AX password-field check and protected-app list for macOS apps | 8, 9 |
-| History: "incognito ask" (save nothing), retention setting, delete-all | 6, 19 |
-| Optional encrypted history database (SQLCipher) | 6 (decision) |
+| History: "incognito ask" button (storage side done in Phase 6) | 18 |
+| History settings UI (retention, storage cap, delete-all button) | 19 |
 | Native host as its own small binary with Windows/macOS registration | 11 |
 | Signed releases and signed auto-update | 20 |
 | Fresh-context security review before release | 20 |

@@ -295,8 +295,18 @@ impl PopupWindow {
 
         let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<StreamMsg>();
         let engine = Arc::clone(&self.state.engine);
+        let state_for_history = Arc::clone(&self.state);
         let session_id = self.session_id.clone();
         let provider_id = prefs.active_provider;
+        // First turn of a screenshot ask: keep its images in history (E19).
+        let history_images = (attach_images && !self.images.is_empty()).then(|| {
+            let full = self.images.first().cloned();
+            let crop = self.images.get(1).cloned();
+            let protected = self.source_context.window_title
+                == aishot_core::security::denylist::PROTECTED_TITLE;
+            (full, crop, protected)
+        });
+        let app_name = self.source_context.app.clone();
         let req = TurnRequest {
             model: prefs.active_model,
             prompt,
@@ -331,6 +341,14 @@ impl PopupWindow {
                 .ask(&session_id, &provider_id, req, &display_user, ev_tx, cancel)
                 .await;
             let _ = fwd.await;
+            if !app_name.is_empty() {
+                let _ = engine
+                    .db
+                    .set_session_meta(&session_id, &app_name, &serde_json::json!({}));
+            }
+            if let Some((full, crop, protected)) = history_images {
+                state_for_history.save_history_images(&session_id, full, crop, protected);
+            }
             let _ = ui_tx.send(StreamMsg::Finished(res));
         });
 

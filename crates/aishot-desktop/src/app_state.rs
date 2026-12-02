@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use aishot_context::ipc;
 use aishot_context::ContextResolver;
+use aishot_core::config::Config;
 use aishot_core::db::Db;
 use aishot_core::engine::{Engine, ProviderRow};
+use aishot_core::history::HistoryStore;
 use aishot_core::prompt::AnswerStyle;
 use aishot_core::providers::ModelInfo;
 use aishot_platform::Platform;
@@ -21,6 +23,8 @@ pub struct AppPreferences {
 pub struct AppState {
     pub runtime: tokio::runtime::Runtime,
     pub engine: Arc<Engine>,
+    pub history: Arc<HistoryStore>,
+    pub privacy: aishot_core::config::PrivacySettings,
     pub context: ContextResolver,
     pub platform: Platform,
     pub prefs: Mutex<AppPreferences>,
@@ -37,6 +41,11 @@ impl AppState {
 
         let db =
             Arc::new(Db::open_default().map_err(|e| format!("Failed to open SQLite DB: {e}"))?);
+        let history = Arc::new(HistoryStore::new(
+            Arc::clone(&db),
+            &aishot_core::db::data_dir(),
+        ));
+        let config = Config::load(&Config::default_path()).unwrap_or_default();
         let engine = Arc::new(Engine::new(db));
         let (active_provider, active_model) = engine.default_provider();
         let auto_send = engine.db.get_kv("auto_send", "1") != "0";
@@ -48,6 +57,8 @@ impl AppState {
         let state = Arc::new(Self {
             runtime,
             engine,
+            history,
+            privacy: config.privacy.clone(),
             context: ContextResolver::new(),
             platform: Platform::native(),
             prefs: Mutex::new(AppPreferences {
@@ -62,7 +73,44 @@ impl AppState {
 
         state.start_browser_ipc_listener();
         state.refresh_providers_async();
+        state.housekeeping_in_background();
         Ok(state)
+    }
+
+    /// Retention, storage cap, and orphan cleanup off the UI thread at startup.
+    fn housekeeping_in_background(self: &Arc<Self>) {
+        let history = Arc::clone(&self.history);
+        let privacy = self.privacy.clone();
+        let _ = std::thread::Builder::new()
+            .name("aishot-housekeeping".into())
+            .spawn(move || {
+                let expired = history.apply_retention(privacy.retention_days);
+                let trimmed = history.enforce_cap(privacy.screenshot_storage_mb * 1024 * 1024);
+                let orphans = history.sweep_orphans();
+                if expired + trimmed + orphans > 0 {
+                    tracing::info!(expired, trimmed, orphans, "history housekeeping done");
+                }
+            });
+    }
+
+    /// Store this ask's screenshots in history in the background (no-op for incognito asks,
+    /// protected apps, or when the user turned screenshot history off).
+    pub fn save_history_images(
+        &self,
+        session_id: &str,
+        full: Option<std::path::PathBuf>,
+        crop: Option<std::path::PathBuf>,
+        skip: bool,
+    ) {
+        self.history.save_in_background(
+            aishot_core::history::SaveRequest {
+                session_id: session_id.to_string(),
+                full,
+                crop,
+                skip,
+            },
+            self.privacy.clone(),
+        );
     }
 
     pub fn prefs_snapshot(&self) -> AppPreferences {

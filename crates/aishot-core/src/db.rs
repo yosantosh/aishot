@@ -53,6 +53,74 @@ CREATE TABLE IF NOT EXISTS long_memories (
 CREATE VIRTUAL TABLE IF NOT EXISTS long_memories_fts USING fts5(memory_id UNINDEXED, category, content, keywords, tokenize='unicode61');
 "#;
 
+/// Schema version written to `PRAGMA user_version`. The Linux daemon never sets it (0), so a
+/// database it created is upgraded in place by adding columns; nothing it reads is changed.
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Ordered, idempotent migrations: index i upgrades version i+1 -> i+2... `(to_version, sql)`.
+const MIGRATIONS: &[(i64, &[&str])] = &[
+    (
+        1,
+        &[
+            // Which app the doubt came from, for History filters and protected-app rules.
+            "ALTER TABLE sessions ADD COLUMN app_name TEXT NOT NULL DEFAULT ''",
+            // Small JPEG shown in the History list.
+            "ALTER TABLE sessions ADD COLUMN thumb_image_path TEXT NOT NULL DEFAULT ''",
+        ],
+    ),
+    (
+        2,
+        &[
+            // What was sent (sources, redaction kinds), for the "what was sent" view. No content.
+            "ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_app ON sessions(app_name, updated_at DESC)",
+        ],
+    ),
+];
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut st = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names: Vec<String> = st
+        .query_map([], |r| r.get::<_, String>(1))?
+        .flatten()
+        .collect();
+    Ok(names.iter().any(|n| n == column))
+}
+
+/// Bring the database to `SCHEMA_VERSION` in one transaction. `ADD COLUMN` steps are skipped when
+/// the column already exists, so a half-migrated or newer-daemon database still opens.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| -> rusqlite::Result<()> {
+        for (to, steps) in MIGRATIONS.iter().filter(|(to, _)| *to > current) {
+            for sql in *steps {
+                if let Some(rest) = sql.strip_prefix("ALTER TABLE ") {
+                    let mut parts = rest.split_whitespace();
+                    let table = parts.next().unwrap_or("");
+                    let column = parts.nth(2).unwrap_or("");
+                    if has_column(conn, table, column)? {
+                        continue;
+                    }
+                }
+                conn.execute_batch(sql)?;
+            }
+            conn.pragma_update(None, "user_version", to)?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -96,6 +164,29 @@ pub struct SessionSummary {
     pub updated_at: i64,
     pub pinned: bool,
     pub preview: String,
+    pub app_name: String,
+    /// Small JPEG for the History list; empty if the ask had no screenshot.
+    pub thumb_path: String,
+}
+
+/// Screenshot files attached to a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SessionImages {
+    pub full: String,
+    pub crop: String,
+    pub thumb: String,
+}
+
+/// History filters for the History window.
+#[derive(Debug, Clone, Default)]
+pub struct HistoryFilter {
+    pub query: String,
+    pub app_name: Option<String>,
+    pub provider_id: Option<String>,
+    /// Only sessions updated at or after this time (ms since epoch).
+    pub since_ms: Option<i64>,
+    pub pinned_only: bool,
+    pub limit: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,13 +227,23 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_millis(2000))?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
     }
 
+    pub fn schema_version(&self) -> i64 {
+        self.c()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
     pub fn open_default() -> rusqlite::Result<Self> {
-        Self::open(&data_dir().join("history.db"))
+        let dir = data_dir();
+        // History holds screen content: keep the folder readable only by this user.
+        let _ = crate::security::fs::create_private_dir(&dir);
+        Self::open(&dir.join("history.db"))
     }
 
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -394,6 +495,8 @@ impl Db {
                 updated_at: r.get(4)?,
                 pinned: r.get::<_, i64>(5)? != 0,
                 preview,
+                app_name: String::new(),
+                thumb_path: String::new(),
             })
         };
         if fts_tokens.is_empty() {
@@ -416,11 +519,207 @@ impl Db {
         Ok(())
     }
 
-    pub fn delete_session(&self, id: &str) -> rusqlite::Result<()> {
+    /// Delete a session and its messages. Returns its screenshot paths so the caller can remove
+    /// the files (the history store does this; see `history::HistoryStore::delete`).
+    pub fn delete_session(&self, id: &str) -> rusqlite::Result<SessionImages> {
+        let imgs = self.session_images(id).unwrap_or_default();
         let c = self.c();
         c.execute("DELETE FROM search_index WHERE session_id = ?", [id])?;
         c.execute("DELETE FROM sessions WHERE id = ?", [id])?;
+        Ok(imgs)
+    }
+
+    // ---- screenshots and metadata --------------------------------------------------
+
+    pub fn set_session_images(&self, id: &str, imgs: &SessionImages) -> rusqlite::Result<()> {
+        self.c().execute(
+            "UPDATE sessions SET full_image_path = ?, crop_image_path = ?, thumb_image_path = ? WHERE id = ?",
+            params![imgs.full, imgs.crop, imgs.thumb, id],
+        )?;
         Ok(())
+    }
+
+    pub fn session_images(&self, id: &str) -> Option<SessionImages> {
+        self.c()
+            .query_row(
+                "SELECT COALESCE(full_image_path,''), COALESCE(annotated_image_path,''), COALESCE(crop_image_path,''), COALESCE(thumb_image_path,'') FROM sessions WHERE id = ?",
+                [id],
+                |r| {
+                    let annotated: String = r.get(1)?;
+                    let crop: String = r.get(2)?;
+                    Ok(SessionImages {
+                        full: r.get(0)?,
+                        // The Linux daemon stores the ringed crop as `annotated_image_path`.
+                        crop: if annotated.is_empty() { crop } else { annotated },
+                        thumb: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Every screenshot path referenced by any session (for the storage sweeper).
+    pub fn all_image_paths(&self) -> Vec<String> {
+        let c = self.c();
+        let Ok(mut st) = c.prepare(
+            "SELECT full_image_path, crop_image_path, annotated_image_path, thumb_image_path FROM sessions",
+        ) else {
+            return vec![];
+        };
+        st.query_map([], |r| {
+            Ok([
+                r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            ])
+        })
+        .map(|rows| rows.flatten().flatten().filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default()
+    }
+
+    /// Sessions with screenshots, oldest first, unpinned before pinned (storage cap order).
+    pub fn sessions_with_images_oldest_first(&self) -> Vec<(String, SessionImages)> {
+        let ids: Vec<String> = {
+            let c = self.c();
+            let Ok(mut st) = c.prepare(
+                "SELECT id FROM sessions WHERE full_image_path <> '' OR crop_image_path <> '' OR thumb_image_path <> ''
+                 ORDER BY pinned ASC, updated_at ASC",
+            ) else {
+                return vec![];
+            };
+            st.query_map([], |r| r.get(0))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        ids.into_iter()
+            .filter_map(|id| self.session_images(&id).map(|i| (id, i)))
+            .collect()
+    }
+
+    pub fn set_session_meta(
+        &self,
+        id: &str,
+        app_name: &str,
+        context: &serde_json::Value,
+    ) -> rusqlite::Result<()> {
+        self.c().execute(
+            "UPDATE sessions SET app_name = ?, context_json = ? WHERE id = ?",
+            params![app_name, context.to_string(), id],
+        )?;
+        Ok(())
+    }
+
+    /// Unpinned sessions last updated before `cutoff_ms` (retention).
+    pub fn sessions_older_than(&self, cutoff_ms: i64) -> Vec<String> {
+        let c = self.c();
+        let Ok(mut st) = c.prepare("SELECT id FROM sessions WHERE pinned = 0 AND updated_at < ?")
+        else {
+            return vec![];
+        };
+        st.query_map([cutoff_ms], |r| r.get(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Delete every session, message, and search row. Settings and providers are kept.
+    pub fn delete_all_history(&self) -> rusqlite::Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM search_index", [])?;
+        tx.execute("DELETE FROM messages", [])?;
+        tx.execute("DELETE FROM sessions", [])?;
+        tx.execute("DELETE FROM short_memories", [])?;
+        tx.commit()?;
+        // Reclaim the space so deleted text doesn't linger in free pages.
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+        Ok(())
+    }
+
+    /// History list with filters (search, app, provider, date, pinned).
+    pub fn history(&self, f: &HistoryFilter) -> Vec<SessionSummary> {
+        let limit = if f.limit == 0 {
+            100
+        } else {
+            f.limit.min(1_000)
+        };
+        let fts_tokens: Vec<String> = f
+            .query
+            .split_whitespace()
+            .map(|t| t.replace(['"', '*'], ""))
+            .filter(|t| !t.is_empty())
+            .take(8)
+            .map(|t| format!("\"{t}\"*"))
+            .collect();
+        let mut sql = String::from(
+            "SELECT s.id, s.title, s.provider_id, s.model_id, s.updated_at, s.pinned,
+                    COALESCE((SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'assistant' ORDER BY m.id DESC LIMIT 1), ''),
+                    COALESCE(s.app_name, ''), COALESCE(s.thumb_image_path, '')
+             FROM sessions s",
+        );
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if !fts_tokens.is_empty() {
+            sql += " JOIN search_index idx ON idx.session_id = s.id AND search_index MATCH ?";
+            args.push(Box::new(fts_tokens.join(" AND ")));
+        }
+        sql += " WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)";
+        if let Some(app) = &f.app_name {
+            sql += " AND s.app_name = ?";
+            args.push(Box::new(app.clone()));
+        }
+        if let Some(p) = &f.provider_id {
+            sql += " AND s.provider_id = ?";
+            args.push(Box::new(p.clone()));
+        }
+        if let Some(since) = f.since_ms {
+            sql += " AND s.updated_at >= ?";
+            args.push(Box::new(since));
+        }
+        if f.pinned_only {
+            sql += " AND s.pinned = 1";
+        }
+        sql += " ORDER BY s.pinned DESC, s.updated_at DESC LIMIT ?";
+        args.push(Box::new(limit as i64));
+        let c = self.c();
+        let Ok(mut st) = c.prepare(&sql) else {
+            return vec![];
+        };
+        let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|a| a.as_ref()).collect();
+        st.query_map(refs.as_slice(), |r| {
+            Ok(SessionSummary {
+                id: r.get(0)?,
+                title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                provider_id: r.get(2)?,
+                model_id: r.get(3)?,
+                updated_at: r.get(4)?,
+                pinned: r.get::<_, i64>(5)? != 0,
+                preview: r
+                    .get::<_, Option<String>>(6)?
+                    .unwrap_or_default()
+                    .chars()
+                    .take(160)
+                    .collect(),
+                app_name: r.get(7)?,
+                thumb_path: r.get(8)?,
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Distinct app names in history, for the History filter menu.
+    pub fn history_apps(&self) -> Vec<String> {
+        let c = self.c();
+        let Ok(mut st) = c.prepare(
+            "SELECT DISTINCT app_name FROM sessions WHERE app_name <> '' ORDER BY app_name COLLATE NOCASE",
+        ) else {
+            return vec![];
+        };
+        st.query_map([], |r| r.get(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     // ---- document index (whole-book questions) ----------------------------------------
@@ -545,6 +844,146 @@ mod tests {
         assert!(db.is_doc_indexed("/b.pdf", 7));
         let hits = db.search_doc_chunks("What did Boscovich minimize", &["/b.pdf".into()], 3);
         assert_eq!(hits[0].1, "Page 5");
+    }
+
+    /// A database exactly as the Linux daemon creates it (no new columns, user_version 0), with
+    /// one saved session.
+    fn linux_daemon_db(path: &Path) {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute(
+            "INSERT INTO sessions(id, created_at, updated_at, provider_id, model_id, full_image_path, annotated_image_path, title)
+             VALUES('old-1', 1, 2, 'claude', 'haiku', '/home/u/.local/share/aishot/f.png', '/home/u/.local/share/aishot/a.png', 'Old ask')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO messages(session_id, role, content, status, created_at) VALUES('old-1','assistant','Mitochondria make ATP','done',3)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO search_index(session_id, title, content) VALUES('old-1','Old ask','Mitochondria make ATP')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn migrates_a_linux_daemon_database_without_losing_data() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("history.db");
+        linux_daemon_db(&p);
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.schema_version(), SCHEMA_VERSION);
+        let s = db.session("old-1").unwrap();
+        assert_eq!(s.title, "Old ask");
+        assert_eq!(s.messages[0].content, "Mitochondria make ATP");
+        let imgs = db.session_images("old-1").unwrap();
+        assert!(
+            imgs.crop.ends_with("a.png"),
+            "annotated crop is used: {imgs:?}"
+        );
+        assert_eq!(db.list_session_summaries("mitochondria", 10).len(), 1);
+        drop(db);
+        // Opening again is a no-op, and the daemon's columns are untouched.
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.schema_version(), SCHEMA_VERSION);
+        assert_eq!(db.session("old-1").unwrap().provider_id, "claude");
+    }
+
+    #[test]
+    fn half_migrated_database_still_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("history.db");
+        linux_daemon_db(&p);
+        // Simulate a crash after the first ALTER of migration 1.
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch("ALTER TABLE sessions ADD COLUMN app_name TEXT NOT NULL DEFAULT ''")
+            .unwrap();
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.schema_version(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn history_filters_by_app_provider_date_and_pin() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("h.db")).unwrap();
+        for (id, provider, app) in [
+            ("a", "claude", "Word"),
+            ("b", "codex", "Chrome"),
+            ("c", "claude", "Chrome"),
+        ] {
+            db.create_session(id, provider, "m", &serde_json::json!({}), id)
+                .unwrap();
+            let m = db.add_message(id, "assistant", "", "streaming").unwrap();
+            db.finish_message(m, &format!("answer {id} photosynthesis"), "done", 1, "")
+                .unwrap();
+            db.set_session_meta(id, app, &serde_json::json!({"sources":["selection"]}))
+                .unwrap();
+        }
+        db.set_pinned("a", true).unwrap();
+        let f = |app: Option<&str>, prov: Option<&str>| HistoryFilter {
+            app_name: app.map(str::to_string),
+            provider_id: prov.map(str::to_string),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(db.history(&f(Some("Chrome"), None)).len(), 2);
+        assert_eq!(db.history(&f(Some("Chrome"), Some("claude"))).len(), 1);
+        assert_eq!(
+            db.history(&HistoryFilter {
+                pinned_only: true,
+                limit: 10,
+                ..Default::default()
+            })
+            .len(),
+            1
+        );
+        assert_eq!(
+            db.history(&HistoryFilter {
+                since_ms: Some(now_ms() + 60_000),
+                limit: 10,
+                ..Default::default()
+            })
+            .len(),
+            0
+        );
+        assert_eq!(
+            db.history(&HistoryFilter {
+                query: "photosynthesis".into(),
+                limit: 10,
+                ..Default::default()
+            })
+            .len(),
+            3
+        );
+        assert_eq!(
+            db.history_apps(),
+            vec!["Chrome".to_string(), "Word".to_string()]
+        );
+        // A search term with FTS syntax characters must not error.
+        let _ = db.history(&HistoryFilter {
+            query: "\"a* OR".into(),
+            limit: 10,
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn delete_all_history_keeps_settings_and_providers() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("h.db")).unwrap();
+        db.set_kv("k", "v").unwrap();
+        db.create_session("s", "p", "m", &serde_json::json!({}), "t")
+            .unwrap();
+        db.add_message("s", "user", "secret question", "done")
+            .unwrap();
+        db.delete_all_history().unwrap();
+        assert!(db.session("s").is_none());
+        assert!(db.list_session_summaries("secret", 10).is_empty());
+        assert_eq!(db.get_kv("k", ""), "v");
     }
 
     #[test]

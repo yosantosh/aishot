@@ -5,6 +5,7 @@
 
 pub mod hotkey;
 pub mod mock;
+pub mod printscreen;
 pub mod screen;
 pub mod selection;
 pub mod traits;

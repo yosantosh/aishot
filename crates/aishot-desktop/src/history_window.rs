@@ -173,8 +173,8 @@ impl Render for HistoryWindow {
                                             .xsmall()
                                             .icon(IconName::Delete)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let _ =
-                                                    this.state.engine.db.delete_session(&sid_del);
+                                                // Rows and screenshot files.
+                                                let _ = this.state.history.delete(&sid_del);
                                                 let q = this.search.read(cx).value().to_string();
                                                 this.reload(&q);
                                                 cx.notify();
