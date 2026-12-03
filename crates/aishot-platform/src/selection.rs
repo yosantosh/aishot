@@ -231,15 +231,45 @@ fn clipboard_copy_selection(_win: Option<&WindowInfo>) -> Option<String> {
     if after == before {
         return None;
     }
-    // Some apps write the clipboard in several steps; give them a moment to settle.
-    std::thread::sleep(COPY_POLL);
-    let settled = crate::clipboard::sequence();
-    let copied = arboard::Clipboard::new().ok()?.get_text().ok();
+    // Apps write the clipboard in several steps (Chromium's PDF viewer: empty, then HTML,
+    // then text, about 9 counter changes in a few ms). Wait until the counter stops moving,
+    // or the text may not be there yet and the restore would race the app's last writes.
+    let settled = wait_for_clipboard_settle(after);
+    let copied = arboard::Clipboard::new()
+        .ok()
+        .and_then(|mut cb| cb.get_text().ok());
 
+    // Restore even when no text came out (an image or file copy), so the user's clipboard
+    // always comes back.
     if !crate::clipboard::restore(&snapshot, settled) {
         tracing::debug!("clipboard changed again before restore; leaving the new content");
     }
     copied
+}
+
+/// How long the clipboard counter must stay still to count as settled, and the most AIShot
+/// waits for that.
+#[cfg(target_os = "windows")]
+const SETTLE_QUIET: Duration = Duration::from_millis(30);
+#[cfg(target_os = "windows")]
+const SETTLE_MAX: Duration = Duration::from_millis(250);
+
+/// The clipboard counter once it has been still for `SETTLE_QUIET` (bounded by `SETTLE_MAX`).
+#[cfg(target_os = "windows")]
+fn wait_for_clipboard_settle(mut seq: u32) -> u32 {
+    let started = std::time::Instant::now();
+    let mut still_since = std::time::Instant::now();
+    while started.elapsed() < SETTLE_MAX {
+        std::thread::sleep(Duration::from_millis(5));
+        let now = crate::clipboard::sequence();
+        if now != seq {
+            seq = now;
+            still_since = std::time::Instant::now();
+        } else if still_since.elapsed() >= SETTLE_QUIET {
+            break;
+        }
+    }
+    seq
 }
 
 /// macOS: send Cmd+C, read the text, restore the old pasteboard. `arboard` has no change
