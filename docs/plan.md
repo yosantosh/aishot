@@ -35,6 +35,8 @@ AIShot = "AI screenshot": a quick doubt solver that lives across the whole OS.
 | E21 | **No OCR.** Images go straight to vision-capable LLMs. | Phase 9 to 14 (L3 = image only) |
 | E22 | **Adaptive answer window**: the LLM decides how big the answer window should be for its answer; the window opens at the best size and best place, mainly right next to the doubt without covering it. | Phase 15 (layout hint), Phase 18 (sizing and placement) |
 | E23 | **Humor**: when the user selects something random or playful, the answer adds suitable light humor; serious or sensitive content never gets jokes. | Phase 14 (preset prompt), Phase 15 (eval), Phase 19 (setting) |
+| E24 | **Email: full message + thread in every famous mail app on all 3 platforms, and webmail in the browser**, so answers and reply drafts use the whole conversation. | Done early (D19, D20): store readers for Thunderbird/Betterbird/Postbox, Apple Mail, Outlook for Mac, Mailspring; window reader for Outlook on Windows, eM Client, Mailbird, Spark, Windows Mail, Evolution, Geary, KMail, and webmail (Gmail, Outlook web, Yahoo, Proton, Zoho, iCloud, Fastmail, ...); Linux AT-SPI and macOS AX window readers in Phase 9; exact webmail threads via the extension in Phase 11 |
+| E25 | **Self-extending context support**: when AIShot can't get supporting context from an app where text can be selected, it offers "Add support for this app?". If the user agrees, the LLM writes a context plugin for that app, and AIShot uses it from then on. | Phase 21 (after release 1) |
 
 ### Corrections to the founder's assumptions (decided, explained)
 
@@ -283,6 +285,16 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Acceptance**: install on clean Windows and macOS machines, full flow works on both; all budgets met; security review has no open high findings.
 
 ---
+
+### Phase 21 (after release 1). Self-extending context plugins (E25)
+- **Goal**: an app AIShot doesn't understand yet gets context support on request, without a new AIShot release.
+- **Trigger**: a selection where every context layer returned only the selection and the window title (no store, no document, no useful accessibility text), and the app isn't on the user's "don't ask" list. The answer popup shows a quiet one-line offer: "AIShot couldn't read more of <App>. Add support for it?" Never during capture, never for protected apps, at most once per app until the user asks again.
+- **What the LLM gets**: a fixed, predefined prompt plus facts AIShot collects locally and shows the user first: app name, process, platform, the accessibility tree outline (roles and names only, values redacted), and which known data locations exist (paths and file types, never contents). No user documents or mail leave the machine for this step.
+- **What it writes**: a small declarative plugin, not native code: a TOML/JSON recipe that says which accessibility roles hold the document, title, and list items, which window-title pattern gives the subject or file name, and optionally a read-only SQLite query or file pattern for the app's store. AIShot's own Rust interpreter runs the recipe with the same limits as built-in readers (read-only, deadline, size caps, denylist, password fields skipped). Executable code (scripts, WASM) only if recipes prove too weak, and then sandboxed with no network and no file access outside declared read-only paths.
+- **Safety**: the user sees the generated recipe in plain words ("reads the message pane and the subject line") and approves it; recipes are validated against a schema before use; a recipe can't widen access beyond what it declares; Settings lists installed plugins with Disable/Remove; plugins are stored per user, signed with a local key, and never auto-updated by the LLM.
+- **Quality loop**: after install, AIShot runs the recipe on the current window and shows what it extracted; the user can say "wrong" to regenerate. Optional, opt-in sharing of good recipes (no data, recipe only) for a future community catalog.
+- **Deliverables**: trigger detector, offer UI, recipe schema + interpreter, generation prompt, review/approve screen, plugin manager in Settings.
+- **Acceptance**: an unknown app with an accessibility tree gets a working recipe in one try for at least 3 test apps; a recipe can never read outside its declared scope (tests); no user content is sent during generation (test on the request payload).
 
 ## 4. Founder decisions (2026-12-02)
 1. Providers: OpenCode, Codex, Claude Code, Antigravity `agy`, Grok Build CLI, local models, any OpenAI-compatible API. Synced/Install with one-click setup. (Phase 5)

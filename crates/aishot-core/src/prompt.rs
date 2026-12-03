@@ -113,7 +113,20 @@ pub struct SourceContext {
     pub has_window_image: bool,
 }
 
+/// Default task when the selection comes from an email with its thread. The answer uses the
+/// thread (who said what, what was asked, what was decided), and a reply draft matches the
+/// thread's language, tone, and names.
+pub const EMAIL_TASK: &str = "The selection is from an email; the full email and its thread are in the supporting context. Work out what the user most likely wants from the selection and the thread, then answer from the thread itself: who wrote what, what was asked, what was decided, and where things stand now (the latest message). Explain the selected part in that context. If the latest message expects a reply from the user, or the user asks for one, add a short ready-to-send reply draft that answers what was actually asked, uses the names and facts from the thread, and matches its language and tone. Never invent facts, dates, amounts, or commitments that are not in the thread; say what is missing instead.";
+
+/// For questions about an email ("how did this end?", "draft a reply").
+pub const EMAIL_FOLLOWUP_NOTE: &str = "This is an email with its thread. Answer from the thread: the latest message shows where things stand. For a reply draft, answer what was actually asked, use the names and facts from the thread, match its language and tone, and never invent facts, dates, amounts, or commitments.";
+
 impl SourceContext {
+    /// Context built from an email (the mail readers set `location` to `email "..."`).
+    pub fn is_email(&self) -> bool {
+        self.location.starts_with("email ")
+    }
+
     fn describe(&self) -> String {
         let mut bits = Vec::new();
         if !self.file_name.is_empty() {
@@ -181,6 +194,7 @@ pub fn selection_prompt(selected: &str, ctx: &SourceContext, opts: &PromptOption
         lines.push(String::new());
         lines.push("The attached image is a snapshot of the window the text was selected in (the selection is highlighted). Use it to read the surrounding message/content around the selection.".into());
     }
+    let email = ctx.is_email();
     if !ctx.text.is_empty() {
         let scope = if ctx.scope_desc.is_empty() {
             "surrounding document text"
@@ -188,16 +202,22 @@ pub fn selection_prompt(selected: &str, ctx: &SourceContext, opts: &PromptOption
             &ctx.scope_desc
         };
         lines.push(String::new());
-        lines.push(format!("Supporting context ({}); use it to resolve meaning, notation, and references, but answer about the selection:", clean_meta(scope)));
+        if email {
+            lines.push(format!("Supporting context ({}). It holds the full email the selection is from and the other messages of its thread with dates and senders; use them to answer about the selection:", clean_meta(scope)));
+        } else {
+            lines.push(format!("Supporting context ({}); use it to resolve meaning, notation, and references, but answer about the selection:", clean_meta(scope)));
+        }
         lines.push(data_block("document context", &ctx.text));
     }
     push_memory(&mut lines, opts.memory);
     lines.push(String::new());
     lines.push("Task:".into());
-    lines.push(if opts.custom_instruction.trim().is_empty() {
-        default_task.to_string()
-    } else {
+    lines.push(if !opts.custom_instruction.trim().is_empty() {
         opts.custom_instruction.trim().to_string()
+    } else if email {
+        EMAIL_TASK.to_string()
+    } else {
+        default_task.to_string()
     });
     lines.push(String::new());
     lines.push(output_rules(opts.style, opts.format));
@@ -239,6 +259,9 @@ pub fn quick_prompt(
                 clean_meta(scope),
                 data_block("recent context", &ctx.text)
             ));
+            if ctx.is_email() {
+                parts.push(EMAIL_FOLLOWUP_NOTE.into());
+            }
         } else {
             parts.push(
                 "(The content they were looking at was given in the first turn of this chat.)"
@@ -388,6 +411,46 @@ mod tests {
                 && gpui.contains("<svg viewBox")
         );
         assert_eq!(RenderFormat::parse("gpui"), RenderFormat::GpuiVisual);
+    }
+
+    #[test]
+    fn email_context_gets_the_thread_aware_task() {
+        let opts = PromptOptions {
+            custom_instruction: "",
+            memory: "",
+            style: AnswerStyle::Fast,
+            format: RenderFormat::Markdown,
+        };
+        let email = SourceContext {
+            location: "email \"Billing plan\" (Thunderbird)".into(),
+            app: "thunderbird".into(),
+            scope_desc: "the email the selection is from, plus the other messages of its thread"
+                .into(),
+            text: "Subject: Billing plan\n\nHello Alex\n\n--- Earlier messages in this thread (oldest first) ---\n\n[2026-11-27 08:03 UTC] Alex\nHi Priya".into(),
+            ..Default::default()
+        };
+        assert!(email.is_email());
+        let p = selection_prompt("please confirm the subscription", &email, &opts);
+        assert!(p.contains(EMAIL_TASK));
+        assert!(p.contains("ready-to-send reply draft"));
+        assert!(p.contains("Earlier messages in this thread"));
+        let q = quick_prompt("draft a reply", &email, "", &[], true, &opts);
+        assert!(q.contains(EMAIL_FOLLOWUP_NOTE));
+
+        // A document keeps the normal task; the user's own instruction always wins.
+        let doc = SourceContext {
+            file_name: "notes.txt".into(),
+            text: "x".into(),
+            ..Default::default()
+        };
+        assert!(!doc.is_email());
+        assert!(!selection_prompt("some line here", &doc, &opts).contains(EMAIL_TASK));
+        let custom = PromptOptions {
+            custom_instruction: "Translate to Hindi",
+            ..opts
+        };
+        let p = selection_prompt("please confirm", &email, &custom);
+        assert!(p.contains("Translate to Hindi") && !p.contains(EMAIL_TASK));
     }
 
     #[test]

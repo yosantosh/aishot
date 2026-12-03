@@ -124,6 +124,20 @@ pub fn read_window_context(win: Option<&WindowInfo>) -> Option<SourceContext> {
     read_selection_context(win, "")
 }
 
+/// The open message and its conversation list in any mail app or webmail window: the largest
+/// document or text control is the reading pane, list/tree items are conversation rows.
+pub fn read_mail_view(win: Option<&WindowInfo>) -> Option<crate::mail_outlook::OutlookView> {
+    #[cfg(target_os = "windows")]
+    {
+        return win_uia::read_mail_view(win);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = win;
+        None
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod win_uia {
     use super::{assemble_a11y_context, MAX_DEPTH, MAX_NODES};
@@ -239,6 +253,104 @@ mod win_uia {
             &mut url,
         );
         assemble_a11y_context(&chunks, url, win, selected)
+    }
+
+    /// Outlook's reading pane is the largest `Document` (new Outlook and the web app render
+    /// mail in a WebView) or, in classic Outlook, the largest text control; conversation
+    /// messages are `ListItem`/`TreeItem`/`DataItem` names.
+    pub fn read_mail_view(win: Option<&WindowInfo>) -> Option<crate::mail_outlook::OutlookView> {
+        let auto = UIAutomation::new().ok()?;
+        let w = win.filter(|w| w.id != 0)?;
+        let root = auto.element_from_handle((w.id as isize).into()).ok()?;
+        let walker = auto.get_control_view_walker().ok()?;
+        let deadline = Instant::now() + BUDGET;
+        // (document name, document text) of the largest text control.
+        let mut best_doc = (String::new(), String::new());
+        let mut items: Vec<String> = Vec::new();
+        let mut visited = 0usize;
+
+        fn walk(
+            walker: &uiautomation::UITreeWalker,
+            node: &UIElement,
+            depth: usize,
+            visited: &mut usize,
+            deadline: Instant,
+            best_doc: &mut (String, String),
+            items: &mut Vec<String>,
+        ) {
+            if depth > MAX_DEPTH || *visited >= MAX_NODES || Instant::now() > deadline {
+                return;
+            }
+            *visited += 1;
+            if node.is_password().unwrap_or(true) {
+                return;
+            }
+            let ct = node.get_control_type().ok();
+            if matches!(ct, Some(ControlType::Document | ControlType::Edit)) {
+                if let Ok(pat) = node.get_pattern::<UITextPattern>() {
+                    if let Ok(txt) = pat.get_document_range().and_then(|r| r.get_text(60_000)) {
+                        if txt.trim().len() > best_doc.1.trim().len() {
+                            *best_doc = (node.get_name().unwrap_or_default(), txt);
+                        }
+                    }
+                }
+                // The message body is the document; don't walk into its paragraphs.
+                if matches!(ct, Some(ControlType::Document)) {
+                    return;
+                }
+            }
+            if matches!(
+                ct,
+                Some(ControlType::ListItem | ControlType::TreeItem | ControlType::DataItem)
+            ) && items.len() < 60
+            {
+                if let Ok(name) = node.get_name() {
+                    if name.trim().chars().count() > 20 {
+                        items.push(name);
+                    }
+                }
+            }
+            let Ok(mut child) = walker.get_first_child(node) else {
+                return;
+            };
+            loop {
+                walk(
+                    walker,
+                    &child,
+                    depth + 1,
+                    visited,
+                    deadline,
+                    best_doc,
+                    items,
+                );
+                if *visited >= MAX_NODES || Instant::now() > deadline {
+                    break;
+                }
+                match walker.get_next_sibling(&child) {
+                    Ok(next) => child = next,
+                    Err(_) => break,
+                }
+            }
+        }
+
+        walk(
+            &walker,
+            &root,
+            0,
+            &mut visited,
+            deadline,
+            &mut best_doc,
+            &mut items,
+        );
+        if best_doc.1.trim().is_empty() {
+            return None;
+        }
+        Some(crate::mail_outlook::OutlookView {
+            title: w.title.clone(),
+            document_name: best_doc.0,
+            reading_pane: best_doc.1,
+            conversation_items: items,
+        })
     }
 }
 

@@ -18,7 +18,8 @@ const USAGE: &str = "Usage: aishot <command>
   history usage          screenshot storage used and schema version
   history delete <id>    delete one ask and its screenshots
   history clear --yes    delete all history and screenshots
-  ask <prompt>           ask the default provider";
+  ask <prompt>           ask the default provider
+  mail-context <app> <text>  show the email + thread context for a selection";
 
 #[tokio::main]
 async fn main() {
@@ -58,6 +59,35 @@ async fn main() {
                 Ok(m) => println!("{}", serde_json::to_string_pretty(&m).unwrap_or_default()),
                 Err(e) => {
                     eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("mail-context") => {
+            // Show the email context AIShot would send for a selection, without asking a model.
+            let app = args.get(1).cloned().unwrap_or_default();
+            let selected = args[2.min(args.len())..].join(" ");
+            if app.is_empty() || selected.trim().is_empty() {
+                eprintln!(
+                    "usage: aishot mail-context <thunderbird|apple_mail|outlook> <selected text>"
+                );
+                std::process::exit(2);
+            }
+            let finder = aishot_context::mail::MailContextFinder::default();
+            let t0 = std::time::Instant::now();
+            match finder.find(&selected, &app, std::time::Duration::from_millis(1500)) {
+                Some(hit) => {
+                    let ctx = aishot_context::mail::build_mail_context(&hit, None);
+                    println!(
+                        "found in {} ms, {} thread messages",
+                        t0.elapsed().as_millis(),
+                        hit.thread.len()
+                    );
+                    println!("{}", ctx.location);
+                    println!("{}", ctx.text);
+                }
+                None => {
+                    eprintln!("not found ({} ms)", t0.elapsed().as_millis());
                     std::process::exit(1);
                 }
             }

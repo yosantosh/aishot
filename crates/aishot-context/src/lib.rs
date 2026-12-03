@@ -5,6 +5,11 @@ pub mod a11y;
 pub mod active_doc;
 pub mod ipc;
 pub mod mail;
+pub mod mail_apple;
+pub mod mail_apps;
+pub mod mail_outlook;
+pub mod mail_outlook_mac;
+pub mod mail_thunderbird;
 pub mod web_store;
 
 use std::sync::Arc;
@@ -56,13 +61,42 @@ impl ContextResolver {
             }
         }
 
-        // 3. Mail stores (Mailspring / Thunderbird / Betterbird)
+        // 3. Email, in every mail app and webmail (see `mail_apps`):
         let mail_app = mail_app_for(win_ref);
-        if !mail_app.is_empty() || win_ref.is_none() {
+        let read_window = || {
+            a11y::read_mail_view(win_ref)
+                .and_then(|view| mail_outlook::hit_from_view(&view, selected_text))
+                .map(|mut hit| {
+                    if let Some(name) = mail::mail_app_name(win_ref) {
+                        hit.source = name.into();
+                    }
+                    hit.body = mail::window_around(&hit.body, selected_text);
+                    hit
+                })
+        };
+        // 3a. Windows Outlook has no readable store: the window first.
+        if mail_app == "outlook" && !cfg!(target_os = "macos") {
+            if let Some(hit) = read_window() {
+                return build_mail_context(&hit, win_ref);
+            }
+        }
+        // 3b. Apps with a readable store, with the whole thread: Thunderbird / Betterbird /
+        // Postbox (index, then mbox), Mailspring, Apple Mail, Outlook for Mac.
+        let has_store = !mail_app.is_empty()
+            && mail_app != "window"
+            && (mail_app != "outlook" || cfg!(target_os = "macos"));
+        if has_store || win_ref.is_none() {
             if let Some(hit) =
                 self.mail_finder
                     .find(selected_text, mail_app, Duration::from_millis(400))
             {
+                return build_mail_context(&hit, win_ref);
+            }
+        }
+        // 3c. Every other mail app and webmail, and stores that didn't have the message (not
+        // indexed yet, no Full Disk Access on macOS): the open message is on screen.
+        if !mail_app.is_empty() {
+            if let Some(hit) = read_window() {
                 return build_mail_context(&hit, win_ref);
             }
         }
@@ -98,8 +132,21 @@ impl ContextResolver {
                 return ctx;
             }
             let mail_app = mail_app_for(Some(w));
-            if !mail_app.is_empty() {
+            let has_store = !mail_app.is_empty()
+                && mail_app != "window"
+                && (mail_app != "outlook" || cfg!(target_os = "macos"));
+            if has_store {
                 if let Some(hit) = self.mail_finder.find_by_subject(&w.title) {
+                    return build_mail_context(&hit, Some(w));
+                }
+            }
+            if !mail_app.is_empty() {
+                if let Some(mut hit) = a11y::read_mail_view(Some(w))
+                    .and_then(|view| mail_outlook::hit_from_view(&view, ""))
+                {
+                    if let Some(name) = mail::mail_app_name(Some(w)) {
+                        hit.source = name.into();
+                    }
                     return build_mail_context(&hit, Some(w));
                 }
             }

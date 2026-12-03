@@ -44,26 +44,58 @@ pub struct MailHit {
     pub date: String,
     pub body: String,
     pub source: String,
+    /// Other messages of the same thread, oldest first, excluding this one.
+    pub thread: Vec<ThreadMessage>,
 }
 
+/// One earlier or later message in the selected email's thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadMessage {
+    pub date: String,
+    pub from: String,
+    pub subject: String,
+    pub body: String,
+    /// Sent after the selected message.
+    pub later: bool,
+}
+
+/// Thread messages kept, nearest to the selected message first (earlier ones preferred).
+pub const THREAD_MAX_MESSAGES: usize = 8;
+/// Characters kept per thread message; the selected message keeps its full window.
+pub const THREAD_MESSAGE_CHARS: usize = 1_500;
+
+/// The mail store to search for a window: `thunderbird`, `apple_mail`, `outlook`,
+/// `mailspring`, `window` (a mail app or webmail read from the window), or `""` (not mail).
 pub fn mail_app_for(win: Option<&WindowInfo>) -> &'static str {
     let Some(w) = win else {
         return "";
     };
-    let hay = format!("{} {} {}", w.app, w.exe_path, w.title).to_lowercase();
-    if hay.contains("mailspring") {
-        "mailspring"
-    } else if hay.contains("thunderbird") || hay.contains("betterbird") {
-        "thunderbird"
-    } else if hay.contains("outlook") {
-        "outlook"
-    } else if hay.contains("evolution") {
-        "evolution"
-    } else if hay.contains("geary") {
-        "geary"
-    } else {
-        ""
+    use crate::mail_apps::{desktop_app, webmail, MailSource};
+    let app = desktop_app(&w.app, &w.exe_path).or_else(|| {
+        crate::web_store::is_browser_window(Some(w))
+            .then(|| webmail(&w.title))
+            .flatten()
+    });
+    match app.map(|a| a.source) {
+        Some(MailSource::Thunderbird) => "thunderbird",
+        Some(MailSource::AppleMail) => "apple_mail",
+        Some(MailSource::Outlook) => "outlook",
+        Some(MailSource::Mailspring) => "mailspring",
+        Some(MailSource::Window) => "window",
+        None => "",
     }
+}
+
+/// Display name of the mail app or webmail in a window ("eM Client", "Gmail"), if any.
+pub fn mail_app_name(win: Option<&WindowInfo>) -> Option<&'static str> {
+    let w = win?;
+    crate::mail_apps::desktop_app(&w.app, &w.exe_path)
+        .or_else(|| {
+            crate::web_store::is_browser_window(Some(w))
+                .then(|| crate::mail_apps::webmail(&w.title))
+                .flatten()
+        })
+        .map(|a| a.name)
 }
 
 pub fn html_to_text(raw: &str) -> String {
@@ -182,7 +214,8 @@ impl MailContextFinder {
         cands.into_iter().filter(|p| p.is_file()).collect()
     }
 
-    pub fn thunderbird_mboxes(&self) -> Vec<PathBuf> {
+    /// Thunderbird / Betterbird profile folders on Linux, macOS, and Windows.
+    pub fn thunderbird_profile_roots(&self) -> Vec<PathBuf> {
         let mut roots = vec![
             self.home.join(".thunderbird"),
             self.home.join("snap/thunderbird/common/.thunderbird"),
@@ -196,8 +229,12 @@ impl MailContextFinder {
             roots.push(cfg.join("Thunderbird/Profiles"));
             roots.push(cfg.join("Betterbird/Profiles"));
         }
+        roots
+    }
+
+    pub fn thunderbird_mboxes(&self) -> Vec<PathBuf> {
         let mut boxes: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        for root in roots {
+        for root in self.thunderbird_profile_roots() {
             if !root.is_dir() {
                 continue;
             }
@@ -215,18 +252,31 @@ impl MailContextFinder {
             return None;
         }
         let t_end = Instant::now() + deadline;
-        let order = if app == "thunderbird" {
-            ["thunderbird", "mailspring"]
-        } else {
-            ["mailspring", "thunderbird"]
+        let order: &[&str] = match app {
+            "thunderbird" => &["thunderbird", "mailspring"],
+            "apple_mail" => &["apple_mail"],
+            "outlook" => &["outlook_mac"],
+            _ => &["mailspring", "thunderbird"],
         };
-        for store in order {
+        for &store in order {
             if Instant::now() > t_end {
                 break;
             }
             let mut hit = match store {
                 "mailspring" => self.find_mailspring(sel),
-                _ => self.find_mbox(sel, t_end),
+                "apple_mail" => crate::mail_apple::find(
+                    sel,
+                    &self.home,
+                    t_end.saturating_duration_since(Instant::now()),
+                ),
+                "outlook_mac" => crate::mail_outlook_mac::find(sel, &self.home),
+                // Thunderbird's own index first (decoded bodies, whole thread, a few ms);
+                // the raw mbox scan only if the index doesn't have the message yet.
+                _ => crate::mail_thunderbird::find(
+                    sel,
+                    &crate::mail_thunderbird::index_paths(&self.thunderbird_profile_roots()),
+                )
+                .or_else(|| self.find_mbox(sel, t_end)),
             };
             if let Some(ref mut h) = hit {
                 h.body = window_around(&h.body, sel);
@@ -246,6 +296,15 @@ impl MailContextFinder {
             )
         {
             return None;
+        }
+        if let Some(hit) = crate::mail_thunderbird::find_by_subject(
+            &subject,
+            &crate::mail_thunderbird::index_paths(&self.thunderbird_profile_roots()),
+        )
+        .or_else(|| crate::mail_apple::find_by_subject(&subject, &self.home))
+        .or_else(|| crate::mail_outlook_mac::find_by_subject(&subject, &self.home))
+        {
+            return Some(hit);
         }
         let like_pat = format!("{}%", char_prefix(&subject, 120).replace('%', ""));
         for db_path in self.mailspring_dbs() {
@@ -281,6 +340,7 @@ impl MailContextFinder {
                     date: date.to_string(),
                     body: window_around(&html_to_text(&body_html), ""),
                     source: "Mailspring".into(),
+                    thread: Vec::new(),
                 });
             }
         }
@@ -354,6 +414,7 @@ impl MailContextFinder {
                             date: date.to_string(),
                             body,
                             source: "Mailspring".into(),
+                            thread: Vec::new(),
                         });
                     }
                 }
@@ -362,13 +423,15 @@ impl MailContextFinder {
         None
     }
 
+    /// Fallback when Thunderbird's index doesn't have the message (indexing off, or a very new
+    /// message): scan the newest part of each mbox, decode every message (quoted-printable,
+    /// base64, HTML), and match the selection against the decoded text, newest message first.
     fn find_mbox(&self, sel: &str, t_end: Instant) -> Option<MailHit> {
         let probe = norm(sel);
-        let p40 = char_prefix(&probe, 40);
-        let raw_pat = regex::escape(char_prefix(sel.trim(), 40)).replace("\\ ", r"\s+");
-        let Ok(raw_re) = Regex::new(&format!("(?i){raw_pat}")) else {
+        let p40 = char_prefix(&probe, 40).to_string();
+        if p40.chars().count() < 3 {
             return None;
-        };
+        }
         for box_path in self.thunderbird_mboxes() {
             if Instant::now() > t_end {
                 return None;
@@ -386,27 +449,7 @@ impl MailContextFinder {
                 continue;
             }
             let text = String::from_utf8_lossy(&buf);
-            let Some(m) = raw_re.find(&text) else {
-                continue;
-            };
-            let msg_start = text[..m.start()]
-                .rfind("\nFrom ")
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            let msg_end = text[m.end()..]
-                .find("\nFrom ")
-                .map(|i| m.end() + i)
-                .unwrap_or(text.len());
-            let chunk = &text[msg_start..msg_end];
-            let chunk = chunk
-                .strip_prefix("From ")
-                .and_then(|rest| rest.split_once('\n').map(|(_, after)| after))
-                .unwrap_or(chunk);
-            let hit = parse_rfc2822_message(chunk);
-            if norm(&hit.body).contains(p40)
-                || norm(&hit.subject).contains(p40)
-                || !hit.body.is_empty()
-            {
+            if let Some(hit) = find_in_mbox_text(&text, &p40, t_end) {
                 return Some(hit);
             }
         }
@@ -451,40 +494,194 @@ fn walk_mbox_dir(dir: &Path, depth: usize, out: &mut Vec<(std::time::SystemTime,
     }
 }
 
-fn parse_rfc2822_message(raw: &str) -> MailHit {
-    let (hdrs, body_raw) = raw
-        .split_once("\r\n\r\n")
-        .or_else(|| raw.split_once("\n\n"))
-        .unwrap_or((raw, ""));
-    let mut subject = String::new();
-    let mut from = String::new();
-    let mut to = String::new();
-    let mut date = String::new();
-    for line in hdrs.lines() {
-        let low = line.to_ascii_lowercase();
-        if let Some(v) = low.strip_prefix("subject:").map(|_| &line[8..]) {
-            subject = v.trim().chars().take(300).collect();
-        } else if let Some(v) = low.strip_prefix("from:").map(|_| &line[5..]) {
-            from = v.trim().chars().take(300).collect();
-        } else if let Some(v) = low.strip_prefix("to:").map(|_| &line[3..]) {
-            to = v.trim().chars().take(300).collect();
-        } else if let Some(v) = low.strip_prefix("date:").map(|_| &line[5..]) {
-            date = v.trim().chars().take(300).collect();
+/// Messages of an mbox chunk, newest (last) first, decoded and matched against `probe`
+/// (normalized, lower case). Stops at the deadline.
+fn find_in_mbox_text(text: &str, probe: &str, t_end: Instant) -> Option<MailHit> {
+    let mut starts: Vec<usize> = text.match_indices("\nFrom ").map(|(i, _)| i + 1).collect();
+    if text.starts_with("From ") {
+        starts.insert(0, 0);
+    }
+    for (n, &s) in starts.iter().enumerate().rev() {
+        if n % 64 == 0 && Instant::now() > t_end {
+            return None;
+        }
+        let end = starts.get(n + 1).map(|e| e - 1).unwrap_or(text.len());
+        let chunk = &text[s..end];
+        let chunk = chunk
+            .split_once('\n')
+            .map(|(_, after)| after)
+            .unwrap_or(chunk);
+        let hit = parse_rfc2822_message(chunk);
+        if norm(&hit.body).contains(probe) || norm(&hit.subject).contains(probe) {
+            return Some(hit);
         }
     }
-    let body =
-        if body_raw.contains("<html") || body_raw.contains("<div") || body_raw.contains("<p>") {
-            html_to_text(body_raw)
-        } else {
-            body_raw.trim().to_string()
+    None
+}
+
+fn split_headers(raw: &str) -> (&str, &str) {
+    raw.split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+        .unwrap_or((raw, ""))
+}
+
+/// Header value by name, with folded continuation lines joined.
+fn header(headers: &str, name: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in headers.lines() {
+        if inside && (line.starts_with(' ') || line.starts_with('\t')) {
+            out.push(' ');
+            out.push_str(line.trim());
+            continue;
+        }
+        inside = false;
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case(name) {
+                out = value.trim().to_string();
+                inside = true;
+            }
+        }
+    }
+    out
+}
+
+/// A parameter of a header value, e.g. `boundary` of a `Content-Type`.
+fn header_param(value: &str, param: &str) -> Option<String> {
+    let low = value.to_ascii_lowercase();
+    let key = format!("{}=", param.to_ascii_lowercase());
+    let start = low.find(&key)? + key.len();
+    let rest = &value[start..];
+    let v = if let Some(stripped) = rest.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("")
+    } else {
+        rest.split([';', ' ', '\r', '\n']).next().unwrap_or("")
+    };
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+fn decode_quoted_printable(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            // Soft line break.
+            if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') {
+                i += 3;
+                continue;
+            }
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+                continue;
+            }
+            let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            if let (Some(h), Some(l)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            ) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn decode_base64(s: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(clean.trim_end_matches('='))
+        .or_else(|_| {
+            base64::engine::general_purpose::STANDARD_NO_PAD.decode(clean.trim_end_matches('='))
+        })
+        .unwrap_or_default()
+}
+
+/// Decode one MIME part body by its `Content-Transfer-Encoding`. Non-UTF-8 charsets fall back
+/// to lossy UTF-8, which keeps ASCII text readable.
+fn decode_part(headers: &str, body: &str) -> String {
+    let encoding = header(headers, "Content-Transfer-Encoding").to_ascii_lowercase();
+    let bytes = match encoding.as_str() {
+        "quoted-printable" => decode_quoted_printable(body),
+        "base64" => decode_base64(body),
+        _ => body.as_bytes().to_vec(),
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The readable text of a MIME message: the first `text/plain` part, else the first
+/// `text/html` part as text, searching nested multiparts.
+pub fn mime_text(headers: &str, body: &str, depth: usize) -> String {
+    let ctype = header(headers, "Content-Type");
+    let low = ctype.to_ascii_lowercase();
+    if low.starts_with("multipart/") && depth < 6 {
+        let Some(boundary) = header_param(&ctype, "boundary") else {
+            return body.trim().to_string();
         };
+        let delim = format!("--{boundary}");
+        let parts: Vec<(&str, &str)> = body
+            .split(&delim)
+            .skip(1)
+            .filter(|p| !p.starts_with("--"))
+            .map(|p| split_headers(p.trim_start_matches(['\r', '\n'])))
+            .collect();
+        let pick = |want: &str| {
+            parts.iter().find(|(h, _)| {
+                header(h, "Content-Type")
+                    .to_ascii_lowercase()
+                    .starts_with(want)
+                    && !header(h, "Content-Disposition")
+                        .to_ascii_lowercase()
+                        .starts_with("attachment")
+            })
+        };
+        if let Some((h, b)) = pick("text/plain") {
+            return decode_part(h, b).trim().to_string();
+        }
+        for (h, b) in &parts {
+            if header(h, "Content-Type")
+                .to_ascii_lowercase()
+                .starts_with("multipart/")
+            {
+                let text = mime_text(h, b, depth + 1);
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+        if let Some((h, b)) = pick("text/html") {
+            return html_to_text(&decode_part(h, b));
+        }
+        return String::new();
+    }
+    let text = decode_part(headers, body);
+    if low.starts_with("text/html")
+        || text.contains("<html")
+        || text.contains("<div")
+        || text.contains("<p>")
+    {
+        html_to_text(&text)
+    } else {
+        text.trim().to_string()
+    }
+}
+
+fn parse_rfc2822_message(raw: &str) -> MailHit {
+    let (hdrs, body_raw) = split_headers(raw);
+    let cut = |s: String| s.chars().take(300).collect::<String>();
     MailHit {
-        subject,
-        from,
-        to,
-        date,
-        body,
+        subject: cut(header(hdrs, "Subject")),
+        from: cut(header(hdrs, "From")),
+        to: cut(header(hdrs, "To")),
+        date: cut(header(hdrs, "Date")),
+        body: mime_text(hdrs, body_raw, 0),
         source: "Thunderbird".into(),
+        thread: Vec::new(),
     }
 }
 
@@ -513,10 +710,44 @@ pub fn build_mail_context(hit: &MailHit, win: Option<&WindowInfo>) -> SourceCont
         app,
         window_title: win.map(|w| w.title.clone()).unwrap_or_default(),
         url: String::new(),
-        scope_desc: "the full email the selection is from".into(),
-        text: format!("{}\n\n{}", head.join("\n"), hit.body),
+        scope_desc: if hit.thread.is_empty() {
+            "the full email the selection is from".into()
+        } else {
+            "the email the selection is from, plus the other messages of its thread".into()
+        },
+        text: format!(
+            "{}\n\n{}{}",
+            head.join("\n"),
+            hit.body,
+            thread_text(&hit.thread)
+        ),
         has_window_image: false,
     }
+}
+
+/// The thread as plain text: earlier messages, then later ones, each with date and sender.
+fn thread_text(thread: &[ThreadMessage]) -> String {
+    if thread.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (label, later) in [
+        ("Earlier messages in this thread (oldest first)", false),
+        ("Later messages in this thread", true),
+    ] {
+        let msgs: Vec<&ThreadMessage> = thread.iter().filter(|m| m.later == later).collect();
+        if msgs.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n\n--- {label} ---"));
+        for m in msgs {
+            out.push_str(&format!(
+                "\n\n[{}] {}\nSubject: {}\n{}",
+                m.date, m.from, m.subject, m.body
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

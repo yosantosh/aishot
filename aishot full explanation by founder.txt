@@ -49,3 +49,9 @@ The LLM should decide how big the answer window needs to be for its answer. A on
 
 New idea (2026-12-02): humor.
 Users will sometimes select random or silly things (a meme, a funny sentence, a joke, an odd word) just for fun. AIShot should notice that and answer with suitable, light humor instead of a dry textbook answer. A preset prompt tells the LLM when humor fits and when it doesn't: serious, sad, medical, legal, financial, safety or work email content gets a normal answer with no jokes. Humor should never replace the actual answer; it only adds a light touch where it fits.
+
+New idea (2026-12-03): email support everywhere.
+AIShot must get the full email and some earlier messages of its thread wherever the selected text is from, so it can answer better and draft better replies. It must work in all famous mail apps on all 3 platforms: Windows (Outlook, Thunderbird, and others), Linux (Thunderbird and others), macOS (Apple Mail, and Outlook for Mac where it's available). Email opened in a browser (Gmail, Outlook on the web, and others) should work the same way.
+
+New idea (2026-12-03): self-extending context support (do later).
+Sometimes AIShot won't be able to get supporting context from an app where text can be selected. Then AIShot should show the user a predefined offer: "Do you want to add support for this app?" If the user says yes, the LLM writes a side plugin for AIShot that adds supporting-context extraction for that specific app, and AIShot uses it from then on. To build later.

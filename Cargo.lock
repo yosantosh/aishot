@@ -230,6 +230,7 @@ version = "0.1.0"
 dependencies = [
  "aishot-core",
  "aishot-platform",
+ "base64 0.22.1",
  "dirs 5.0.1",
  "once_cell",
  "regex",
