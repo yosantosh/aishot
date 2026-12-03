@@ -269,6 +269,58 @@ pub fn focused_snapshot(win: &WindowInfo) -> Option<Snapshot> {
     None
 }
 
+/// Values of a few named fields in the window, for finding the open file: a browser's address
+/// bar (the first edit box; it holds the path of a local PDF) and a PDF viewer's "Page number"
+/// box. Two `FindFirst` calls (about 10-70 ms on a low-end PC), on a worker thread with a
+/// hard timeout.
+pub fn viewer_fields(win: &WindowInfo, budget: Duration) -> Option<(String, String)> {
+    let hwnd = win.id as isize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("aishot-uia-fields".into())
+        .spawn(move || {
+            let _ = tx.send(viewer_fields_blocking(hwnd));
+        })
+        .ok()?;
+    rx.recv_timeout(budget).ok().flatten()
+}
+
+fn viewer_fields_blocking(hwnd: isize) -> Option<(String, String)> {
+    let auto = UIAutomation::new().ok()?;
+    let root = auto.element_from_handle(hwnd.into()).ok()?;
+    let edit = auto
+        .create_property_condition(
+            UIProperty::ControlType,
+            (ControlType::Edit as i32).into(),
+            None,
+        )
+        .ok()?;
+    let value = |el: &UIElement| -> String {
+        if el.is_password().unwrap_or(true) {
+            return String::new();
+        }
+        el.get_pattern::<UIValuePattern>()
+            .and_then(|p| p.get_value())
+            .unwrap_or_default()
+            .chars()
+            .take(2_000)
+            .collect()
+    };
+    let address = root
+        .find_first(TreeScope::Descendants, &edit)
+        .map(|e| value(&e))
+        .unwrap_or_default();
+    let page_name = auto
+        .create_property_condition(UIProperty::Name, "Page number".into(), None)
+        .ok()?;
+    let page_cond = auto.create_and_condition(edit, page_name).ok()?;
+    let page = root
+        .find_first(TreeScope::Descendants, &page_cond)
+        .map(|e| value(&e))
+        .unwrap_or_default();
+    Some((address, page))
+}
+
 /// MSAA snapshot (LibreOffice and other apps without native UI Automation).
 pub fn msaa_snapshot(win: &WindowInfo, budget: Duration) -> Option<Snapshot> {
     msaa::snapshot(win.id as isize, budget)

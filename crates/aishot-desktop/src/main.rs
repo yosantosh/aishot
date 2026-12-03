@@ -328,6 +328,8 @@ fn claim_print_screen_once(config: &mut aishot_core::config::Config, path: &std:
 }
 
 fn main() {
+    // The built-in PDF reader runs as a child copy of this executable; it exits here.
+    aishot_core::doc_context::pdf_helper_main();
     aishot_core::logging::init();
     let background = std::env::args().any(|a| a == aishot_platform::autostart::BACKGROUND_FLAG);
 

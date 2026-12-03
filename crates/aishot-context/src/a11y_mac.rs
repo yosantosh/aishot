@@ -275,6 +275,36 @@ fn walk(app: AXUIElementRef, deadline: Instant) -> Snapshot {
     snap
 }
 
+/// `AXDocument` of the app's focused (else main) window: the open file as a `file://` URL
+/// (Preview, TextEdit, Pages, Numbers, Keynote, Office for Mac, and other document apps).
+pub fn window_document(win: &WindowInfo) -> Option<String> {
+    // SAFETY: no arguments.
+    if win.pid == 0 || !unsafe { AXIsProcessTrusted() } {
+        return None;
+    }
+    let pid = win.pid as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("aishot-ax-doc".into())
+        .spawn(move || {
+            // SAFETY: an owned application element with a call timeout; attributes are owned
+            // references released by `Cf`.
+            let app = Cf(unsafe { AXUIElementCreateApplication(pid) });
+            if app.0.is_null() {
+                let _ = tx.send(None);
+                return;
+            }
+            unsafe { AXUIElementSetMessagingTimeout(app.0, MESSAGING_TIMEOUT) };
+            let doc = attr(app.0, "AXFocusedWindow")
+                .or_else(|| attr(app.0, "AXMainWindow"))
+                .map(|w| attr_string(w.0, "AXDocument"))
+                .filter(|d| !d.is_empty());
+            let _ = tx.send(doc);
+        })
+        .ok()?;
+    rx.recv_timeout(Duration::from_millis(400)).ok().flatten()
+}
+
 /// AX snapshot of the window's application, within `budget`. `None` without the
 /// Accessibility permission.
 pub fn snapshot(win: &WindowInfo, budget: Duration) -> Option<Snapshot> {

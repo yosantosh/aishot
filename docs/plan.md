@@ -199,7 +199,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Deliverables**: `A11yReader` Windows + macOS impls returning `ContextItem`s; test harness that dumps what it sees for any window (`aishot-cli a11y-dump`).
 - **Acceptance**: dump report for the app list in Phase 8 checked in as `docs/a11y-coverage.md`; walk always returns within deadline.
 
-### Phase 10. Universal context layer L2: active file + document extractors
+### Phase 10. Universal context layer L2: active file + document extractors (done, D22)
 - **Goal**: E4 + E8, know which file is open and read the right part.
 - **Scope**: resolve active file (Windows: UIA document name, window title parsing, Office/Windows Recent and MRU lists, process handle enumeration with size/time limits; macOS: `AXDocument`, `NSDocument` recents, `lsof -p` fallback; Preview, Pages, Numbers, Keynote added to the manual list); extractors for PDF (pure-Rust or bundled pdfium, page-level), DOCX, XLSX (active sheet + used range around selection), PPTX (current slide +/- N), ODF, EPUB, TXT/MD/code; locate the selection inside the document to find the current page/slide/sheet; caching by path + mtime.
 - **Deliverables**: `ActiveFileResolver` + extractors; PDF recipe: file name, pages current-2..current+1, ToC/headings.

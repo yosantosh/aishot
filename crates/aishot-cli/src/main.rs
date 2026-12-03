@@ -20,10 +20,12 @@ const USAGE: &str = "Usage: aishot <command>
   history clear --yes    delete all history and screenshots
   ask <prompt>           ask the default provider
   mail-context <app> <text>  show the email + thread context for a selection
-  a11y-dump <title> [text]   what AIShot reads from a window (structure only; --text shows content)";
+  a11y-dump <title> [text]   what AIShot reads from a window (structure only; --text shows content)
+  doc-context <title|file> [text]  the open file AIShot finds and the part it sends (--text shows it)";
 
 #[tokio::main]
 async fn main() {
+    aishot_core::doc_context::pdf_helper_main();
     aishot_core::logging::init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,6 +131,118 @@ async fn main() {
                 if let Some(c) = ctx {
                     println!("---\n{}", c.text);
                 }
+            }
+        }
+        Some("doc-context") => {
+            // Which file AIShot finds open in a window and which part it would send. Without
+            // `--text`, prints only sizes and locations (no file names or content).
+            let show_text = args.iter().any(|a| a == "--text");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
+            let Some(title_part) = rest.first() else {
+                eprintln!("usage: aishot doc-context <window title part | file path> [selected text] [--text]");
+                std::process::exit(2);
+            };
+            let selected = rest[1..]
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let t0 = std::time::Instant::now();
+            let path = std::path::Path::new(title_part.as_str());
+            let (ctx, found) = if path.is_file() {
+                // A file directly: tests the extractor without a window.
+                let doc = aishot_core::doc_context::load(path);
+                let ctx = doc.as_ref().and_then(|d| {
+                    let idx = aishot_core::doc_context::locate_selection(d, &selected, None);
+                    aishot_context::active_doc::build_doc_source_context(
+                        path,
+                        d,
+                        &Default::default(),
+                        idx,
+                    )
+                });
+                (ctx, doc.map(|d| (d.units.len(), d.unit_name)))
+            } else {
+                let needle = title_part.to_lowercase();
+                let Some(win) = aishot_platform::windows::list_windows()
+                    .into_iter()
+                    .find(|w| w.title.to_lowercase().contains(&needle))
+                else {
+                    eprintln!("no window title contains \"{title_part}\"");
+                    std::process::exit(1);
+                };
+                println!("window: app {}", win.app);
+                if args.iter().any(|a| a == "--resolve") {
+                    // The full resolver, as the selection chip and Quick Ask use it.
+                    let r = aishot_context::ContextResolver::new();
+                    let c = if selected.is_empty() {
+                        r.resolve_window_context(Some(&win))
+                    } else {
+                        r.resolve_selection_context(&selected, Some(&win))
+                    };
+                    println!(
+                        "resolved in {} ms: file {} chars, scope: {}, context {} chars",
+                        t0.elapsed().as_millis(),
+                        c.file_name.chars().count(),
+                        c.scope_desc,
+                        c.text.chars().count()
+                    );
+                    if show_text {
+                        println!(
+                            "file: {}\nlocation: {}\n---\n{}",
+                            c.file_name, c.location, c.text
+                        );
+                    }
+                    return;
+                }
+                let Some(open) = aishot_context::active_doc::open_doc(&win) else {
+                    println!("no open file found ({} ms)", t0.elapsed().as_millis());
+                    std::process::exit(1);
+                };
+                if show_text {
+                    println!("file: {}", open.path.display());
+                }
+                println!("viewer page: {:?}", open.page_hint.map(|p| p + 1));
+                let idx = if selected.is_empty() {
+                    open.page_hint
+                } else {
+                    aishot_core::doc_context::locate_selection(&open.doc, &selected, open.page_hint)
+                };
+                let found = Some((open.doc.units.len(), open.doc.unit_name));
+                (
+                    aishot_context::active_doc::doc_source_context(&open, &win, idx),
+                    found,
+                )
+            };
+            match found {
+                Some((n, unit)) => {
+                    println!("parsed: {n} {unit}(s) in {} ms", t0.elapsed().as_millis())
+                }
+                None => {
+                    println!("the file could not be read");
+                    std::process::exit(1);
+                }
+            }
+            match ctx {
+                Some(c) => {
+                    println!(
+                        "location: {}",
+                        if show_text {
+                            c.location.clone()
+                        } else {
+                            c.location
+                                .chars()
+                                .take_while(|&ch| ch != '"')
+                                .collect::<String>()
+                        }
+                    );
+                    println!("scope: {}", c.scope_desc);
+                    println!("context: {} chars", c.text.chars().count());
+                    if show_text {
+                        println!("---\n{}", c.text);
+                    }
+                }
+                None => println!("context: none"),
             }
         }
         Some("mail-context") => {

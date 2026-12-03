@@ -94,6 +94,21 @@ pub fn window_snapshot(win: &WindowInfo) -> Option<crate::a11y_tree::Snapshot> {
     }
 }
 
+/// A browser's address bar and PDF page box (see `a11y_win::viewer_fields`).
+#[cfg(target_os = "windows")]
+pub fn viewer_fields(win: &WindowInfo) -> Option<(String, String)> {
+    if win.id == 0 {
+        return None;
+    }
+    crate::a11y_win::viewer_fields(win, std::time::Duration::from_millis(300))
+}
+
+/// The document (a `file://` URL) the app's focused window shows, from `AXDocument`.
+#[cfg(target_os = "macos")]
+pub fn window_document(win: &WindowInfo) -> Option<String> {
+    crate::a11y_mac::window_document(win)
+}
+
 /// The MSAA reader on its own (for `aishot a11y-dump --msaa`).
 #[cfg(target_os = "windows")]
 pub fn debug_msaa_snapshot(win: &WindowInfo) -> Option<crate::a11y_tree::Snapshot> {

@@ -20,6 +20,7 @@ base64.workspace = true
 image.workspace = true
 zip.workspace = true
 quick-xml.workspace = true
+pdf-extract.workspace = true
 which.workspace = true
 dirs.workspace = true
 tracing.workspace = true

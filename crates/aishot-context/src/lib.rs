@@ -22,6 +22,7 @@ pub mod web_store;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aishot_core::doc_context;
 use aishot_core::prompt::SourceContext;
 use aishot_core::security::denylist::PROTECTED_TITLE;
 use aishot_core::security::Denylist;
@@ -61,10 +62,17 @@ impl ContextResolver {
             return ctx;
         }
 
-        // 2. Open local document (PDF / DOCX / XLSX / PPTX / EPUB / Code)
-        if let Some(w) = win_ref {
-            if let Some(ctx) = active_doc::resolve_doc_context(w, selected_text, "") {
-                return ctx;
+        // 2. The file open in the window (PDF, Office, LibreOffice, EPUB, text, code), when the
+        // selection is found in it or the file is small enough to send whole. A file where the
+        // selection isn't found (unsaved edits, a different file of the same name) is used
+        // only if the window itself gives nothing (step 5).
+        let open = win_ref.and_then(active_doc::open_doc);
+        if let (Some(w), Some(open)) = (win_ref, open.as_ref()) {
+            let idx = doc_context::locate_selection(&open.doc, selected_text, open.page_hint);
+            if idx.is_some() || doc_context::sent_whole(&open.doc) {
+                if let Some(ctx) = active_doc::doc_source_context(open, w, idx) {
+                    return ctx;
+                }
             }
         }
 
@@ -113,6 +121,13 @@ impl ContextResolver {
             return ctx;
         }
 
+        // 5. The open file, at the viewer's page or the file's saved cursor.
+        if let (Some(w), Some(open)) = (win_ref, open.as_ref()) {
+            if let Some(ctx) = active_doc::doc_source_context(open, w, open.page_hint) {
+                return ctx;
+            }
+        }
+
         base_window_context(win_ref)
     }
 
@@ -134,9 +149,29 @@ impl ContextResolver {
             }
         }
 
+        let open = win_ref.and_then(active_doc::open_doc);
+        // The window's tree, when it was read to find the page (reused below).
+        let mut snap = None;
         if let Some(w) = win_ref {
-            if let Some(ctx) = active_doc::resolve_doc_context(w, "", "") {
-                return ctx;
+            if let Some(open) = open.as_ref() {
+                // Where the user is: the viewer's page box, the file's saved cursor, or (for a
+                // long file) the page whose text is on screen.
+                let known = open.page_hint.is_some()
+                    || open.doc.default_unit.is_some()
+                    || doc_context::sent_whole(&open.doc);
+                let idx = if known {
+                    open.page_hint
+                } else {
+                    snap = a11y::window_snapshot(w);
+                    snap.as_ref()
+                        .map(|s| s.text_under(s.main_content(), a11y::CONTEXT_CHARS))
+                        .and_then(|visible| doc_context::locate_visible(&open.doc, &visible, None))
+                };
+                if known || idx.is_some() {
+                    if let Some(ctx) = active_doc::doc_source_context(open, w, idx) {
+                        return ctx;
+                    }
+                }
             }
             let mail_app = mail_app_for(Some(w));
             let has_store = !mail_app.is_empty()
@@ -159,8 +194,18 @@ impl ContextResolver {
             }
         }
 
-        if let Some(ctx) = a11y::read_window_context(win_ref) {
+        let window_ctx = match snap {
+            Some(s) => a11y_tree::context_from_snapshot(&s, win_ref, ""),
+            None => a11y::read_window_context(win_ref),
+        };
+        if let Some(ctx) = window_ctx {
             return ctx;
+        }
+
+        if let (Some(w), Some(open)) = (win_ref, open.as_ref()) {
+            if let Some(ctx) = active_doc::doc_source_context(open, w, None) {
+                return ctx;
+            }
         }
 
         base_window_context(win_ref)
