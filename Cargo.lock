@@ -219,6 +219,7 @@ version = "0.1.0"
 dependencies = [
  "aishot-context",
  "aishot-core",
+ "aishot-platform",
  "serde_json",
  "tokio",
  "uuid",
@@ -230,8 +231,10 @@ version = "0.1.0"
 dependencies = [
  "aishot-core",
  "aishot-platform",
+ "atspi",
  "base64 0.22.1",
  "dirs 5.0.1",
+ "futures-lite",
  "once_cell",
  "regex",
  "rusqlite",
@@ -241,6 +244,8 @@ dependencies = [
  "tracing",
  "uiautomation",
  "uuid",
+ "windows 0.62.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]

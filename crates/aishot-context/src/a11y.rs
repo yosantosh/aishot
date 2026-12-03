@@ -1,62 +1,20 @@
-//! Bounded OS accessibility tree reader (Windows UIA / macOS AX) mirroring `daemon/a11y_context.py`.
-//! Works for browsers without extension, Gmail PWA, New Outlook, PDF viewers, editors, and terminals.
+//! Context layer L1: the active window's accessibility tree, on every platform.
+//!
+//! One generic reader per OS copies a bounded part of the tree into an
+//! [`a11y_tree::Snapshot`](crate::a11y_tree::Snapshot) (Windows: UI Automation, with MSAA for
+//! LibreOffice; macOS: AX; Linux: AT-SPI); the shared code in `a11y_tree` finds the selection,
+//! climbs to its container, skips chrome, and cuts the text window. Works for documents (Word,
+//! LibreOffice, Pages), spreadsheets, slides, browsers without the extension, PDF viewers,
+//! mail apps, editors, and chat apps.
 
 use aishot_core::prompt::SourceContext;
-use once_cell::sync::Lazy;
-use regex::Regex;
 
 use aishot_platform::windows::WindowInfo;
 
-pub const MAX_NODES: usize = 2500;
-pub const MAX_DEPTH: usize = 45;
-pub const CONTEXT_CHARS: usize = 24_000;
-pub const SIDE_CHARS: usize = 6_000;
-
-static WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
+pub use crate::a11y_tree::{window_around_text, CONTEXT_CHARS, MAX_DEPTH, MAX_NODES, SIDE_CHARS};
 
 fn norm(text: &str) -> String {
-    let s = text
-        .replace('\u{2019}', "'")
-        .replace(['\u{201c}', '\u{201d}'], "\"")
-        .replace('\u{fffc}', " ");
-    WS_RE.replace_all(&s, " ").trim().to_lowercase()
-}
-
-fn char_prefix(s: &str, max_chars: usize) -> &str {
-    match s.char_indices().nth(max_chars) {
-        Some((idx, _)) => &s[..idx],
-        None => s,
-    }
-}
-
-/// Slice a bounded window of `CONTEXT_CHARS` around `selected` inside extracted UI tree text.
-pub fn window_around_text(full: &str, selected: &str) -> String {
-    let chars: Vec<char> = full.chars().collect();
-    if chars.len() <= CONTEXT_CHARS {
-        return full.to_string();
-    }
-    let norm_sel = norm(selected);
-    let probe = char_prefix(&norm_sel, 80);
-    let norm_full = norm(full);
-    let idx = if probe.is_empty() {
-        None
-    } else {
-        norm_full.find(probe)
-    };
-    let Some(byte_pos) = idx else {
-        return format!("{} …", chars[..CONTEXT_CHARS].iter().collect::<String>());
-    };
-    let approx_char = norm_full[..byte_pos].chars().count().min(chars.len());
-    let sel_chars = selected.chars().count();
-    let start = approx_char.saturating_sub(SIDE_CHARS);
-    let end = (approx_char + sel_chars + SIDE_CHARS).min(chars.len());
-    let mid: String = chars[start..end].iter().collect();
-    format!(
-        "{}{}{}",
-        if start > 0 { "… " } else { "" },
-        mid,
-        if end < chars.len() { " …" } else { "" }
-    )
+    crate::a11y_tree::norm(text)
 }
 
 /// Combine extracted UI text chunks into a `SourceContext` anchored around `selected`.
@@ -106,17 +64,47 @@ pub fn assemble_a11y_context(
     })
 }
 
-/// Read bounded surrounding text around `selected` from the active OS accessibility tree.
-pub fn read_selection_context(win: Option<&WindowInfo>, selected: &str) -> Option<SourceContext> {
+/// Time a full window read may take (the focused-selection fast path usually answers in a
+/// few tens of ms). Measured on a low-end PC: one UI Automation subtree request takes 370 ms
+/// for Notepad and 770 ms for File Explorer. The resolver runs it off the UI thread.
+pub const READ_BUDGET: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// A bounded copy of the window's accessibility tree on this platform (`None` where there is
+/// no reader yet or the OS refused access).
+pub fn window_snapshot(win: &WindowInfo) -> Option<crate::a11y_tree::Snapshot> {
     #[cfg(target_os = "windows")]
     {
-        return win_uia::read_window(win, selected);
+        if win.id == 0 {
+            return None;
+        }
+        crate::a11y_win::snapshot(win, READ_BUDGET)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = (win, selected);
+        crate::a11y_mac::snapshot(win, READ_BUDGET)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::a11y_linux::snapshot(win, READ_BUDGET)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = win;
         None
     }
+}
+
+/// The MSAA reader on its own (for `aishot a11y-dump --msaa`).
+#[cfg(target_os = "windows")]
+pub fn debug_msaa_snapshot(win: &WindowInfo) -> Option<crate::a11y_tree::Snapshot> {
+    crate::a11y_win::msaa_snapshot(win, READ_BUDGET)
+}
+
+/// Read bounded surrounding text around `selected` from the active OS accessibility tree.
+pub fn read_selection_context(win: Option<&WindowInfo>, selected: &str) -> Option<SourceContext> {
+    let w = win?;
+    let snap = window_snapshot(w)?;
+    crate::a11y_tree::context_from_snapshot(&snap, Some(w), selected)
 }
 
 /// Read visible text from the active application window via accessibility APIs.
@@ -133,127 +121,54 @@ pub fn read_mail_view(win: Option<&WindowInfo>) -> Option<crate::mail_outlook::O
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = win;
-        None
+        // macOS and Linux: the same view from the generic snapshot.
+        let w = win?;
+        mail_view_from_snapshot(&window_snapshot(w)?, w)
     }
+}
+
+/// Reading pane = the document (or text box) with the most text; conversation rows = list
+/// items with a readable name.
+pub fn mail_view_from_snapshot(
+    snap: &crate::a11y_tree::Snapshot,
+    win: &WindowInfo,
+) -> Option<crate::mail_outlook::OutlookView> {
+    use crate::a11y_tree::Role;
+    let (doc, text) = snap
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| matches!(n.role, Role::Document | Role::Edit) && !n.password)
+        .map(|(i, _)| (i, snap.text_under(i, 60_000)))
+        .max_by_key(|(_, t)| t.len())?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let items = snap
+        .nodes
+        .iter()
+        .filter(|n| n.role == Role::ListItem && n.name.trim().chars().count() > 20)
+        .take(60)
+        .map(|n| n.name.clone())
+        .collect();
+    Some(crate::mail_outlook::OutlookView {
+        title: win.title.clone(),
+        document_name: snap.nodes[doc].name.clone(),
+        reading_pane: text,
+        conversation_items: items,
+    })
 }
 
 #[cfg(target_os = "windows")]
 mod win_uia {
-    use super::{assemble_a11y_context, MAX_DEPTH, MAX_NODES};
-    use aishot_core::prompt::SourceContext;
+    use super::{MAX_DEPTH, MAX_NODES};
     use aishot_platform::windows::WindowInfo;
     use std::time::{Duration, Instant};
-    use uiautomation::patterns::{UITextPattern, UIValuePattern};
+    use uiautomation::patterns::UITextPattern;
     use uiautomation::types::ControlType;
     use uiautomation::{UIAutomation, UIElement};
 
     const BUDGET: Duration = Duration::from_millis(350);
-
-    pub fn read_window(win: Option<&WindowInfo>, selected: &str) -> Option<SourceContext> {
-        let auto = UIAutomation::new().ok()?;
-        let root = if let Some(w) = win.filter(|w| w.id != 0) {
-            auto.element_from_handle((w.id as isize).into())
-                .ok()
-                .or_else(|| auto.get_focused_element().ok())?
-        } else {
-            auto.get_focused_element().ok()?
-        };
-        let walker = auto.get_control_view_walker().ok()?;
-        let deadline = Instant::now() + BUDGET;
-        let mut chunks: Vec<String> = Vec::new();
-        let mut url = String::new();
-        let mut visited = 0usize;
-
-        fn walk(
-            walker: &uiautomation::UITreeWalker,
-            node: &UIElement,
-            depth: usize,
-            visited: &mut usize,
-            deadline: Instant,
-            chunks: &mut Vec<String>,
-            url: &mut String,
-        ) {
-            if depth > MAX_DEPTH || *visited >= MAX_NODES || Instant::now() > deadline {
-                return;
-            }
-            *visited += 1;
-
-            let ct = node.get_control_type().ok();
-            let is_text_like = matches!(
-                ct,
-                Some(
-                    ControlType::Text
-                        | ControlType::Document
-                        | ControlType::Edit
-                        | ControlType::Hyperlink
-                        | ControlType::ListItem
-                        | ControlType::DataItem
-                        | ControlType::Header
-                )
-            );
-
-            if matches!(ct, Some(ControlType::Document)) {
-                if let Ok(pat) = node.get_pattern::<UITextPattern>() {
-                    if let Ok(range) = pat.get_document_range() {
-                        if let Ok(txt) = range.get_text(60_000) {
-                            if !txt.trim().is_empty() {
-                                chunks.push(txt);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Skip password fields entirely (and anything whose type can't be read).
-            if node.is_password().unwrap_or(true) {
-                return;
-            }
-
-            if url.is_empty() && matches!(ct, Some(ControlType::Edit | ControlType::Document)) {
-                if let Ok(val) = node.get_pattern::<UIValuePattern>() {
-                    if let Ok(v) = val.get_value() {
-                        if v.starts_with("http://") || v.starts_with("https://") {
-                            *url = v.chars().take(500).collect();
-                        }
-                    }
-                }
-            }
-
-            if is_text_like {
-                if let Ok(name) = node.get_name() {
-                    if !name.trim().is_empty() {
-                        chunks.push(name);
-                    }
-                }
-            }
-
-            let Ok(mut child) = walker.get_first_child(node) else {
-                return;
-            };
-            loop {
-                walk(walker, &child, depth + 1, visited, deadline, chunks, url);
-                if *visited >= MAX_NODES || Instant::now() > deadline {
-                    break;
-                }
-                match walker.get_next_sibling(&child) {
-                    Ok(next) => child = next,
-                    Err(_) => break,
-                }
-            }
-        }
-
-        walk(
-            &walker,
-            &root,
-            0,
-            &mut visited,
-            deadline,
-            &mut chunks,
-            &mut url,
-        );
-        assemble_a11y_context(&chunks, url, win, selected)
-    }
 
     /// Outlook's reading pane is the largest `Document` (new Outlook and the web app render
     /// mail in a WebView) or, in classic Outlook, the largest text control; conversation

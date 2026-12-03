@@ -2,6 +2,13 @@
 //! email stores, and bounded OS accessibility trees into `aishot_core::prompt::SourceContext`.
 
 pub mod a11y;
+#[cfg(target_os = "linux")]
+mod a11y_linux;
+#[cfg(target_os = "macos")]
+mod a11y_mac;
+pub mod a11y_tree;
+#[cfg(target_os = "windows")]
+mod a11y_win;
 pub mod active_doc;
 pub mod ipc;
 pub mod mail;

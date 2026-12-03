@@ -19,7 +19,8 @@ const USAGE: &str = "Usage: aishot <command>
   history delete <id>    delete one ask and its screenshots
   history clear --yes    delete all history and screenshots
   ask <prompt>           ask the default provider
-  mail-context <app> <text>  show the email + thread context for a selection";
+  mail-context <app> <text>  show the email + thread context for a selection
+  a11y-dump <title> [text]   what AIShot reads from a window (structure only; --text shows content)";
 
 #[tokio::main]
 async fn main() {
@@ -60,6 +61,73 @@ async fn main() {
                 Err(e) => {
                     eprintln!("{e}");
                     std::process::exit(1);
+                }
+            }
+        }
+        Some("a11y-dump") => {
+            // What the accessibility reader sees in a window, for the coverage report and for
+            // debugging. By default prints structure and sizes only (no content), so the output
+            // is safe to paste into a bug report; `--text` adds the extracted context.
+            let show_text = args.iter().any(|a| a == "--text");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
+            let Some(title_part) = rest.first() else {
+                eprintln!("usage: aishot a11y-dump <window title part> [selected text] [--text]");
+                std::process::exit(2);
+            };
+            let selected = rest[1..]
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let needle = title_part.to_lowercase();
+            let Some(win) = aishot_platform::windows::list_windows()
+                .into_iter()
+                .find(|w| w.title.to_lowercase().contains(&needle))
+            else {
+                eprintln!("no window title contains \"{title_part}\"");
+                std::process::exit(1);
+            };
+            // Titles often hold an email subject or document name: shown only with --text.
+            if show_text {
+                println!("window: {} (app {}, pid {})", win.title, win.app, win.pid);
+            } else {
+                println!(
+                    "window: app {}, pid {}, title {} chars",
+                    win.app,
+                    win.pid,
+                    win.title.chars().count()
+                );
+            }
+            let t0 = std::time::Instant::now();
+            #[cfg(windows)]
+            if args.iter().any(|a| a == "--msaa") {
+                match aishot_context::a11y::debug_msaa_snapshot(&win) {
+                    Some(s) => println!("MSAA only: {}", aishot_context::a11y_tree::describe(&s)),
+                    None => println!("MSAA only: no tree"),
+                }
+            }
+            let Some(snap) = aishot_context::a11y::window_snapshot(&win) else {
+                println!("no accessibility tree (reader unavailable or access refused)");
+                std::process::exit(1);
+            };
+            let ms = t0.elapsed().as_millis();
+            println!("{}", aishot_context::a11y_tree::describe(&snap));
+            println!("read in {ms} ms");
+            let t1 = std::time::Instant::now();
+            let ctx =
+                aishot_context::a11y_tree::context_from_snapshot(&snap, Some(&win), &selected);
+            match &ctx {
+                Some(c) => println!(
+                    "context: {} chars, scope: {} ({} ms)",
+                    c.text.chars().count(),
+                    c.scope_desc,
+                    t1.elapsed().as_millis()
+                ),
+                None => println!("context: none beyond the selection"),
+            }
+            if show_text {
+                if let Some(c) = ctx {
+                    println!("---\n{}", c.text);
                 }
             }
         }
