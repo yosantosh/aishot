@@ -69,7 +69,10 @@ impl ContextResolver {
         let open = win_ref.and_then(active_doc::open_doc);
         if let (Some(w), Some(open)) = (win_ref, open.as_ref()) {
             let idx = doc_context::locate_selection(&open.doc, selected_text, open.page_hint);
-            if idx.is_some() || doc_context::sent_whole(&open.doc) {
+            // A small file the app reported itself is sent whole even without a match (the
+            // selection may be in a header, or reworded by the copy); one matched by name
+            // must contain the selection.
+            if idx.is_some() || (open.exact && doc_context::sent_whole(&open.doc)) {
                 if let Some(ctx) = active_doc::doc_source_context(open, w, idx) {
                     return ctx;
                 }
@@ -156,9 +159,12 @@ impl ContextResolver {
             if let Some(open) = open.as_ref() {
                 // Where the user is: the viewer's page box, the file's saved cursor, or (for a
                 // long file) the page whose text is on screen.
-                let known = open.page_hint.is_some()
-                    || open.doc.default_unit.is_some()
-                    || doc_context::sent_whole(&open.doc);
+                // A file matched only by name (recent lists) must also match what's on
+                // screen, so a same-name older copy never stands in for the open one.
+                let known = open.exact
+                    && (open.page_hint.is_some()
+                        || open.doc.default_unit.is_some()
+                        || doc_context::sent_whole(&open.doc));
                 let idx = if known {
                     open.page_hint
                 } else {

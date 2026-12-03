@@ -8,6 +8,10 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+/// Run a short helper command (fixed argv, no stdin) and keep up to 32 MB of its output,
+/// stopping it at `timeout`.
+pub use crate::doc_context::run_capped as run_capped_output;
+
 /// Locate an executable on PATH or in extra per-user dirs. On Windows this also finds the
 /// `.cmd`/`.exe`/`.ps1` shims that npm, winget and scoop create.
 pub fn find_binary(names: &[&str], extra_dirs: &[&str]) -> Option<PathBuf> {

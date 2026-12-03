@@ -306,8 +306,25 @@ fn viewer_fields_blocking(hwnd: isize) -> Option<(String, String)> {
             .take(2_000)
             .collect()
     };
+    // Only the browser's own address bar, never an edit box inside the page (a page could
+    // put any path there): Chromium's omnibox class (Chrome, Edge, Brave) or Firefox's id.
+    let mut address_cond = None;
+    for (prop, v) in [
+        (UIProperty::ClassName, "OmniboxViewViews"),
+        (UIProperty::ClassName, "BraveOmniboxViewViews"),
+        (UIProperty::AutomationId, "urlbar-input"),
+    ] {
+        let c = auto.create_property_condition(prop, v.into(), None).ok()?;
+        address_cond = Some(match address_cond {
+            None => c,
+            Some(prev) => auto.create_or_condition(prev, c).ok()?,
+        });
+    }
+    let address_cond = auto
+        .create_and_condition(edit.clone(), address_cond?)
+        .ok()?;
     let address = root
-        .find_first(TreeScope::Descendants, &edit)
+        .find_first(TreeScope::Descendants, &address_cond)
         .map(|e| value(&e))
         .unwrap_or_default();
     let page_name = auto

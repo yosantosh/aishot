@@ -200,6 +200,18 @@ impl Snapshot {
         out
     }
 
+    /// The node is inside a document (web page, editor body), not the app's own chrome.
+    pub fn inside_document(&self, id: usize) -> bool {
+        let mut cur = self.nodes[id].parent;
+        while let Some(p) = cur {
+            if self.nodes[p].role == Role::Document {
+                return true;
+            }
+            cur = self.nodes[p].parent;
+        }
+        false
+    }
+
     fn depth_of(&self, mut id: usize) -> usize {
         let mut d = 0;
         while let Some(p) = self.nodes[id].parent {
@@ -693,6 +705,19 @@ mod tests {
         );
         assert_eq!(split_cell_ref("aa12"), Some(("AA".into(), 12)));
         assert_eq!(split_cell_ref("Sheet1"), None);
+    }
+
+    #[test]
+    fn page_fields_are_inside_the_document() {
+        // A text box in the web page is not the browser's address bar.
+        let mut s = Snapshot::default();
+        let w = s.push(Node::new(Role::Window), None);
+        let bar = s.push(Node::new(Role::Edit), Some(w));
+        let page = s.push(Node::new(Role::Document), Some(w));
+        let form = s.push(Node::new(Role::Group), Some(page));
+        let field = s.push(Node::new(Role::Edit), Some(form));
+        assert!(!s.inside_document(bar));
+        assert!(s.inside_document(field));
     }
 
     #[test]

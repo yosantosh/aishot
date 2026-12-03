@@ -45,6 +45,17 @@ const IGNORE_PARTS: &[&str] = &[
     "/.git/",
     "/usr/share/",
     "/usr/lib/",
+    // macOS app data (iCloud Drive's `~/Library/Mobile Documents/` is user files, kept).
+    "/Library/Caches/",
+    "/Library/Application Support/",
+    "/Library/Containers/",
+    "/Library/Group Containers/",
+    "/Library/Preferences/",
+    "/Library/Logs/",
+    "/Library/Saved Application State/",
+    "/private/var/folders/",
+    "/System/",
+    "/Applications/",
     "\\AppData\\Local\\Temp\\",
     "\\node_modules\\",
     "\\.git\\",
@@ -61,6 +72,28 @@ fn is_network_path(s: &str) -> bool {
     }
 }
 
+/// A mapped network drive (`Z:\` on an SMB share): checked before any file call, because
+/// touching it connects to the server and can stall for seconds when it is offline.
+fn on_network_drive(s: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let b = s.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            const DRIVE_REMOTE: u32 = 4;
+            let root = windows::core::HSTRING::from(format!("{}:\\", b[0] as char));
+            // SAFETY: reads the drive type of a root path; no file is touched.
+            return unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&root) }
+                == DRIVE_REMOTE;
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = s;
+        false
+    }
+}
+
 /// A local file AIShot can read: absolute, not on the network, a readable type, not empty,
 /// at most `MAX_DOC_BYTES`, and not AIShot's own data.
 pub fn is_openable(path: &Path) -> bool {
@@ -68,7 +101,7 @@ pub fn is_openable(path: &Path) -> bool {
         return false;
     }
     let s = path.to_string_lossy();
-    if is_network_path(&s) {
+    if is_network_path(&s) || on_network_drive(&s) {
         return false;
     }
     let Some(ext) = path
@@ -172,7 +205,8 @@ pub fn path_from_location(s: &str) -> Option<PathBuf> {
     let s = s.trim();
     let raw = match s.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")) {
         Some(_) => {
-            let rest = &s[7..];
+            // `#page=3` and `?query` are not part of the path.
+            let rest = s[7..].split(['#', '?']).next().unwrap_or("");
             percent_decode(rest.strip_prefix("localhost").unwrap_or(rest))?
         }
         None => s.to_string(),
@@ -210,21 +244,26 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Paths in source order, deduplicated by their canonical form.
+/// Paths in source order, deduplicated by their canonical form. `exact` marks paths the app
+/// itself reported (address bar, `AXDocument`, open handles); the others were matched by name.
 #[derive(Default)]
 struct Found {
-    paths: Vec<PathBuf>,
+    paths: Vec<(PathBuf, bool)>,
     seen: HashSet<PathBuf>,
 }
 
 impl Found {
-    fn push(&mut self, p: PathBuf, check: fn(&Path) -> bool) {
+    fn push(&mut self, p: PathBuf, check: fn(&Path) -> bool, exact: bool) {
         if !check(&p) {
             return;
         }
         let real = std::fs::canonicalize(&p).unwrap_or(p);
+        // Canonical form of a mapped network drive is `\\?\UNC\...`: check again.
+        if is_network_path(&real.to_string_lossy()) {
+            return;
+        }
         if self.seen.insert(real.clone()) {
-            self.paths.push(real);
+            self.paths.push((real, exact));
         }
     }
 }
@@ -235,12 +274,40 @@ pub struct OpenDoc {
     pub doc: Arc<DocUnits>,
     /// 0-based page from the viewer's page box (browser PDF viewers on Windows).
     pub page_hint: Option<usize>,
+    /// The app reported this file itself; `false` when it was matched by name from a
+    /// recent-files list or folder, so it may be an older copy or a different file.
+    pub exact: bool,
+}
+
+/// Terminals: a program running inside sets the title (escape codes), so it never names a file.
+fn is_terminal(app: &str) -> bool {
+    matches!(
+        app,
+        "windowsterminal"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "conhost"
+            | "wezterm-gui"
+            | "alacritty"
+            | "kitty"
+            | "gnome-terminal-server"
+            | "konsole"
+            | "xterm"
+            | "terminal"
+            | "iterm2"
+            | "tilix"
+            | "xfce4-terminal"
+            | "mintty"
+            | "ghostty"
+    )
 }
 
 /// Candidate files for `win`, best first, plus the viewer's page when known.
-fn sources(win: &WindowInfo) -> (Vec<PathBuf>, Option<usize>) {
+fn sources(win: &WindowInfo) -> (Vec<(PathBuf, bool)>, Option<usize>) {
     let mut found = Found::default();
-    if !crate::mail::mail_app_for(Some(win)).is_empty() {
+    let app = app_name(win);
+    if !crate::mail::mail_app_for(Some(win)).is_empty() || is_terminal(&app) {
         return (Vec::new(), None);
     }
 
@@ -253,34 +320,36 @@ fn sources(win: &WindowInfo) -> (Vec<PathBuf>, Option<usize>) {
             .and_then(|n| n.parse::<usize>().ok())
             .filter(|&n| n >= 1)
             .map(|n| n - 1);
-        if let Some(p) = path_from_location(&address) {
-            found.push(p, is_openable);
+        // The tab title must also be that file's name (browsers title a local file with its
+        // name), so a stray address value can't name another file.
+        if let Some(p) = path_from_location(&address).filter(|p| title_match(&win.title, p) == 2) {
+            found.push(p, is_openable, true);
         }
         return (found.paths, page);
     }
 
     #[cfg(target_os = "macos")]
     if let Some(p) = crate::a11y::window_document(win).and_then(|u| path_from_location(&u)) {
-        found.push(p, is_openable);
+        found.push(p, is_openable, true);
     }
 
-    #[cfg(target_os = "linux")]
-    if win.pid > 1 {
-        for p in linux_pid_files(win.pid, &win.title) {
-            found.push(p, is_readable_user_file);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    if win.pid > 1 {
-        for p in macos_pid_files(win.pid) {
-            found.push(p, is_readable_user_file);
+    // Files the process holds open or was started with: only the one the title names (an
+    // app keeps settings, logs, and caches open too).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if win.pid > 1 && !win.title.is_empty() {
+        #[cfg(target_os = "linux")]
+        let held = linux_pid_files(win.pid, &win.title);
+        #[cfg(target_os = "macos")]
+        let held = macos_pid_files(win.pid);
+        for p in held {
+            if title_match(&win.title, &p) > 0 {
+                found.push(p, is_readable_user_file, true);
+            }
         }
     }
 
     if !win.title.is_empty() {
         // The app's own recent list: a name without extension is enough ("report - Word").
-        let app = app_name(win);
         let mut app_recent: Vec<PathBuf> = Vec::new();
         if is_libreoffice(&app) {
             let segs = title_segments(&win.title);
@@ -300,7 +369,7 @@ fn sources(win: &WindowInfo) -> (Vec<PathBuf>, Option<usize>) {
             );
         }
         for p in app_recent {
-            found.push(p, is_openable);
+            found.push(p, is_openable, false);
         }
 
         // The OS recent list: only on the exact file name.
@@ -311,11 +380,11 @@ fn sources(win: &WindowInfo) -> (Vec<PathBuf>, Option<usize>) {
         if !names.is_empty() {
             #[cfg(windows)]
             for p in win_recent::recent_folder(&names) {
-                found.push(p, is_openable);
+                found.push(p, is_openable, false);
             }
             #[cfg(target_os = "linux")]
             for p in linux_recent(&names) {
-                found.push(p, is_openable);
+                found.push(p, is_openable, false);
             }
         }
 
@@ -333,7 +402,7 @@ fn sources(win: &WindowInfo) -> (Vec<PathBuf>, Option<usize>) {
                 for name in title_filename_candidates(&win.title) {
                     if let Some(cand) = join_inside(&dir, &name) {
                         if cand.is_file() {
-                            found.push(cand, is_readable_user_file);
+                            found.push(cand, is_readable_user_file, false);
                         }
                     }
                 }
@@ -344,7 +413,7 @@ fn sources(win: &WindowInfo) -> (Vec<PathBuf>, Option<usize>) {
     let mut paths = found.paths;
     if paths.len() > 1 && !win.title.is_empty() {
         // Stable: within one match level, source order (most exact, most recent) stays.
-        paths.sort_by_key(|p| std::cmp::Reverse(title_match(&win.title, p)));
+        paths.sort_by_key(|(p, exact)| (std::cmp::Reverse(title_match(&win.title, p)), !exact));
     }
     paths.truncate(8);
     (paths, None)
@@ -390,12 +459,16 @@ fn browser_fields(win: &WindowInfo) -> (String, String) {
         if !named_file {
             return Default::default();
         }
+        // Only an edit box outside the page (the toolbar's address bar): text fields inside a
+        // web page are under a Document node and the page controls their value.
         let address = crate::a11y::window_snapshot(win)
             .and_then(|s| {
                 s.nodes
                     .iter()
-                    .filter(|n| n.role == crate::a11y_tree::Role::Edit && !n.password)
-                    .map(|n| n.text.clone())
+                    .enumerate()
+                    .filter(|(_, n)| n.role == crate::a11y_tree::Role::Edit && !n.password)
+                    .filter(|(i, _)| !s.inside_document(*i))
+                    .map(|(_, n)| n.text.clone())
                     .find(|t| path_from_location(t).is_some())
             })
             .unwrap_or_default();
@@ -403,27 +476,43 @@ fn browser_fields(win: &WindowInfo) -> (String, String) {
     }
 }
 
-/// Longest the first parse of a file may hold up an answer; a slower one finishes in the
-/// background for the next ask.
+/// Longest finding and parsing the open file may hold up an answer; a slower first parse
+/// finishes in the background for the next ask.
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// The open file in `win`, if one can be found and read.
+/// The open file in `win`, if one can be found and read. Only the best candidate that can be
+/// read is used: when it is still parsing (or timed out), the answer goes without a file
+/// rather than with a lower-ranked one.
 pub fn open_doc(win: &WindowInfo) -> Option<OpenDoc> {
+    let t0 = std::time::Instant::now();
     let (paths, page_hint) = sources(win);
-    paths.into_iter().find_map(|path| {
-        let doc = doc_context::load_cached_within(&path, OPEN_BUDGET)?;
-        let page_hint = page_hint.filter(|&p| doc.kind == Kind::Paged && p < doc.units.len());
-        Some(OpenDoc {
-            path,
-            doc,
-            page_hint,
-        })
-    })
+    for (path, exact) in paths {
+        let left = OPEN_BUDGET.saturating_sub(t0.elapsed());
+        match doc_context::load_cached_within(&path, left) {
+            doc_context::Load::Ready(doc) => {
+                let page_hint =
+                    page_hint.filter(|&p| doc.kind == Kind::Paged && p < doc.units.len());
+                return Some(OpenDoc {
+                    path,
+                    doc,
+                    page_hint,
+                    exact,
+                });
+            }
+            doc_context::Load::Pending => return None,
+            // Not readable (wrong format, scanned PDF): the next candidate.
+            doc_context::Load::Unreadable => {}
+        }
+        if t0.elapsed() >= OPEN_BUDGET {
+            return None;
+        }
+    }
+    None
 }
 
 /// Resolve open readable document paths for `win`, best first.
 pub fn resolve_open_files(win: &WindowInfo) -> Vec<PathBuf> {
-    sources(win).0
+    sources(win).0.into_iter().map(|(p, _)| p).collect()
 }
 
 /// LibreOffice's recent documents (the Start Center list), most recent first, with the title
@@ -564,14 +653,16 @@ fn linux_pid_files(pid: u32, window_title: &str) -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn macos_pid_files(pid: u32) -> Vec<PathBuf> {
-    let Ok(out) = std::process::Command::new("lsof")
-        .args(["-Fn", "-p", &pid.to_string()])
-        .output()
+    // `-b` avoids kernel calls that block on stale network mounts, `-w` drops warnings; the
+    // run is stopped after 600 ms.
+    let mut cmd = std::process::Command::new("/usr/sbin/lsof");
+    cmd.args(["-b", "-w", "-Fn", "-p", &pid.to_string()]);
+    let Some(out) =
+        aishot_core::process::run_capped_output(cmd, std::time::Duration::from_millis(600))
     else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
+    out.lines()
         .filter_map(|l| l.strip_prefix('n'))
         .map(PathBuf::from)
         .collect()
@@ -920,6 +1011,16 @@ mod tests {
             );
             assert_eq!(path_from_location("file://server/share/a.pdf"), None);
         }
+        #[cfg(windows)]
+        assert_eq!(
+            path_from_location("file:///C:/Docs/a.pdf#page=3"),
+            Some(PathBuf::from(r"C:\Docs\a.pdf"))
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            path_from_location("file:///docs/a.pdf#page=3"),
+            Some(PathBuf::from("/docs/a.pdf"))
+        );
         assert_eq!(path_from_location("https://example.com/a.pdf"), None);
         assert_eq!(path_from_location("example.com/a.pdf"), None);
         assert!(percent_decode("bad%zz").is_none());

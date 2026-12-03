@@ -172,34 +172,57 @@ pub fn load_cached(path: &Path) -> Option<Arc<DocUnits>> {
 /// Paths being parsed by [`load_cached_within`] in the background.
 static IN_FLIGHT: Lazy<Mutex<HashSet<PathBuf>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
+/// Result of [`load_cached_within`].
+pub enum Load {
+    Ready(Arc<DocUnits>),
+    /// Still parsing in the background (or another ask is parsing it).
+    Pending,
+    /// Not a readable document.
+    Unreadable,
+}
+
+/// Removes a path from `IN_FLIGHT` when the parse ends, even if it panics.
+struct InFlight(PathBuf);
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Ok(mut f) = IN_FLIGHT.lock() {
+            f.remove(&self.0);
+        }
+    }
+}
+
 /// [`load_cached`], waiting at most `budget`. A slow first parse (a 500-page PDF takes about
 /// 5 s on a low-end PC) keeps running in the background and fills the cache, so the answer
 /// isn't held up and the next ask about the same file is instant.
-pub fn load_cached_within(path: &Path, budget: std::time::Duration) -> Option<Arc<DocUnits>> {
+pub fn load_cached_within(path: &Path, budget: std::time::Duration) -> Load {
     if let Some(doc) = cached(path) {
-        return Some(doc);
+        return Load::Ready(doc);
     }
     let owned = path.to_path_buf();
-    if !IN_FLIGHT.lock().ok()?.insert(owned.clone()) {
-        return None;
+    match IN_FLIGHT.lock() {
+        Ok(mut f) => {
+            if !f.insert(owned.clone()) {
+                return Load::Pending;
+            }
+        }
+        Err(_) => return Load::Unreadable,
     }
+    let guard = InFlight(owned.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("aishot-doc".into())
         .spawn(move || {
-            let doc = load_cached(&owned);
-            if let Ok(mut f) = IN_FLIGHT.lock() {
-                f.remove(&owned);
-            }
-            let _ = tx.send(doc);
+            let _guard = guard;
+            let _ = tx.send(load_cached(&owned));
         });
     if spawned.is_err() {
-        if let Ok(mut f) = IN_FLIGHT.lock() {
-            f.remove(path);
-        }
-        return None;
+        return Load::Unreadable;
     }
-    rx.recv_timeout(budget).ok().flatten()
+    match rx.recv_timeout(budget) {
+        Ok(Some(doc)) => Load::Ready(doc),
+        Ok(None) => Load::Unreadable,
+        Err(_) => Load::Pending,
+    }
 }
 
 fn cached(path: &Path) -> Option<Arc<DocUnits>> {
@@ -224,8 +247,8 @@ pub const MAX_PDF_PAGES: usize = 2000;
 pub const PDF_HELPER_FLAG: &str = "--aishot-pdf-text";
 
 /// Run a child process and keep the first 32 MB of its stdout, discarding the rest so it never
-/// blocks on a full pipe. Stopped at `PDF_TIMEOUT`; what it printed until then is returned.
-fn run_capped(mut cmd: std::process::Command) -> Option<String> {
+/// blocks on a full pipe. Stopped at `timeout`; what it printed until then is returned.
+pub fn run_capped(mut cmd: std::process::Command, timeout: std::time::Duration) -> Option<String> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -246,7 +269,7 @@ fn run_capped(mut cmd: std::process::Command) -> Option<String> {
         let _ = std::io::copy(&mut stdout, &mut std::io::sink());
         text
     });
-    let deadline = std::time::Instant::now() + PDF_TIMEOUT;
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -308,7 +331,7 @@ fn pdftotext_pages(path: &Path) -> Option<Vec<String>> {
     let mut cmd = std::process::Command::new(bin);
     // `--` stops a file named like `-opw` from being read as an option.
     cmd.args(["-layout", "-q", "--"]).arg(path).arg("-");
-    let raw = run_capped(cmd)?;
+    let raw = run_capped(cmd, PDF_TIMEOUT)?;
     Some(raw.split('\u{0c}').map(str::to_string).collect())
 }
 
@@ -327,7 +350,7 @@ fn builtin_pdf(path: &Path) -> (Vec<String>, Outline) {
         };
         let mut cmd = std::process::Command::new(exe);
         cmd.arg(PDF_HELPER_FLAG).arg(path);
-        run_capped(cmd).unwrap_or_default()
+        run_capped(cmd, PDF_TIMEOUT).unwrap_or_default()
     } else {
         let path = path.to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -419,6 +442,12 @@ pub fn pdf_helper_main() {
         PDF_HELPER_READY.store(true, Ordering::Relaxed);
         return;
     }
+    // The parent stops waiting at `PDF_TIMEOUT` and kills this process, but if the parent
+    // dies first nothing would; exit on our own shortly after.
+    let _ = std::thread::Builder::new().spawn(|| {
+        std::thread::sleep(PDF_TIMEOUT + std::time::Duration::from_secs(2));
+        std::process::exit(3);
+    });
     let code = match args.next() {
         Some(p) => {
             let stdout = std::io::stdout();
@@ -428,6 +457,25 @@ pub fn pdf_helper_main() {
         None => 2,
     };
     std::process::exit(code);
+}
+
+/// Most characters kept from one spreadsheet cell, and from one page, slide, or chapter. A
+/// crafted file can point thousands of cells at one huge shared string, or repeat one slide;
+/// these caps, with `MAX_DOC_CHARS`, keep the parsed document small whatever the file says.
+pub const MAX_CELL_CHARS: usize = 2_000;
+pub const MAX_UNIT_CHARS: usize = 64_000;
+/// Most characters kept from one document in total.
+pub const MAX_DOC_CHARS: usize = 16_000_000;
+/// Most bytes kept from one sheet's cells, and most sheets read.
+const MAX_SHEET_CHARS: usize = 4_000_000;
+const MAX_SHEETS: usize = 200;
+
+/// `s` cut to `max` characters.
+fn clip(mut s: String, max: usize) -> String {
+    if let Some((i, _)) = s.char_indices().nth(max) {
+        s.truncate(i);
+    }
+    s
 }
 
 /// Most bytes read from one zip entry. A real `document.xml` or sheet is a few MB; a zip bomb
@@ -639,40 +687,18 @@ fn pptx(path: &Path) -> Option<DocUnits> {
         numbered.sort();
         slides = numbered.into_iter().map(|(_, n)| n).collect();
     }
+    // A slide file listed twice is read once.
+    let mut seen = HashSet::new();
+    slides.retain(|s| seen.insert(s.clone()));
+    let mut total = 0usize;
     let units: Vec<String> = slides
         .iter()
         .take(MAX_PDF_PAGES)
-        .map(|n| {
-            let mut text = xml_paragraphs(&zip_text(path, n).unwrap_or_default(), b"p", b"t")
-                .into_iter()
-                .map(|(t, _)| t)
-                .collect::<Vec<_>>()
-                .join("\n");
-            // Speaker notes often explain the slide.
-            let notes_rel = n.replace("slides/", "slides/_rels/") + ".rels";
-            if let Some(notes) = zip_text(path, &notes_rel).and_then(|rels| {
-                xml_empty_or_start(&rels, b"Relationship")
-                    .into_iter()
-                    .find_map(|e| {
-                        e.get("Target")
-                            .filter(|t| t.contains("notesSlide"))
-                            .cloned()
-                    })
-            }) {
-                let file = format!("ppt/{}", notes.trim_start_matches("../"));
-                let lines: Vec<String> =
-                    xml_paragraphs(&zip_text(path, &file).unwrap_or_default(), b"p", b"t")
-                        .into_iter()
-                        .map(|(t, _)| t)
-                        // The notes page repeats the slide number as a lone paragraph.
-                        .filter(|t| t.parse::<u32>().is_err())
-                        .collect();
-                if !lines.is_empty() {
-                    text.push_str("\nSpeaker notes: ");
-                    text.push_str(&lines.join(" "));
-                }
-            }
-            text
+        .map_while(|n| {
+            (total < MAX_DOC_CHARS).then_some(())?;
+            let text = slide_text(path, n);
+            total += text.len();
+            Some(text)
         })
         .collect();
     // Slides that are only pictures: the screenshot says more than empty slide labels.
@@ -681,6 +707,40 @@ fn pptx(path: &Path) -> Option<DocUnits> {
     }
     let labels = (1..=units.len()).map(|i| format!("Slide {i}")).collect();
     Some(DocUnits::new(Kind::Paged, units, labels, "Slide"))
+}
+
+/// One slide's text plus its speaker notes, capped at `MAX_UNIT_CHARS`.
+fn slide_text(path: &Path, n: &str) -> String {
+    let mut text = xml_paragraphs(&zip_text(path, n).unwrap_or_default(), b"p", b"t")
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Speaker notes often explain the slide.
+    let notes_rel = n.replace("slides/", "slides/_rels/") + ".rels";
+    if let Some(notes) = zip_text(path, &notes_rel).and_then(|rels| {
+        xml_empty_or_start(&rels, b"Relationship")
+            .into_iter()
+            .find_map(|e| {
+                e.get("Target")
+                    .filter(|t| t.contains("notesSlide"))
+                    .cloned()
+            })
+    }) {
+        let file = format!("ppt/{}", notes.trim_start_matches("../"));
+        let lines: Vec<String> =
+            xml_paragraphs(&zip_text(path, &file).unwrap_or_default(), b"p", b"t")
+                .into_iter()
+                .map(|(t, _)| t)
+                // The notes page repeats the slide number as a lone paragraph.
+                .filter(|t| t.parse::<u32>().is_err())
+                .collect();
+        if !lines.is_empty() {
+            text.push_str("\nSpeaker notes: ");
+            text.push_str(&lines.join(" "));
+        }
+    }
+    clip(text, MAX_UNIT_CHARS)
 }
 
 /// Column index from a cell reference like `AB12`. Excel stops at `XFD` (3 letters), so longer
@@ -734,12 +794,19 @@ fn xlsx(path: &Path) -> Option<DocUnits> {
         .collect();
     let mut files: Vec<(String, String)> = xml_empty_or_start(&wb, b"sheet")
         .into_iter()
-        .filter_map(|e| {
-            let file = e.get("id_r").and_then(|r| target_of.get(r))?.clone();
-            Some((e.get("name").cloned().unwrap_or_default(), file))
+        .take(MAX_SHEETS)
+        // A sheet without a file (chart sheet, broken rel) stays, empty, so `activeTab`
+        // still points at the right sheet.
+        .map(|e| {
+            let file = e
+                .get("id_r")
+                .and_then(|r| target_of.get(r))
+                .cloned()
+                .unwrap_or_default();
+            (e.get("name").cloned().unwrap_or_default(), file)
         })
         .collect();
-    if files.is_empty() {
+    if files.iter().all(|(_, f)| f.is_empty()) {
         let num = Regex::new(r"^xl/worksheets/sheet(\d+)\.xml$").unwrap();
         let mut numbered: Vec<(u32, String)> = zip_names(path)
             .into_iter()
@@ -762,9 +829,22 @@ fn xlsx(path: &Path) -> Option<DocUnits> {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
     let mut sheets = Vec::new();
+    let mut seen_files = HashSet::new();
+    let mut total = 0usize;
     for (idx, (name, f)) in files.iter().enumerate() {
-        let xml = zip_text(path, f).unwrap_or_default();
+        // The same worksheet file listed twice is read once; past the workbook cap, sheets
+        // stay as names only.
+        let xml = if !f.is_empty() && seen_files.insert(f.clone()) && total < MAX_DOC_CHARS {
+            zip_text(path, f).unwrap_or_default()
+        } else {
+            String::new()
+        };
         let mut sheet = xlsx_sheet(&xml, &shared);
+        total += sheet
+            .rows
+            .iter()
+            .flat_map(|(_, r)| r.iter().map(String::len))
+            .sum::<usize>();
         sheet.name = if name.is_empty() {
             format!("Sheet{}", idx + 1)
         } else {
@@ -787,6 +867,7 @@ fn xlsx(path: &Path) -> Option<DocUnits> {
 /// Rows of one worksheet. Each cell is its value, plus `=formula` when it has one, so the model
 /// sees how numbers were computed.
 fn xlsx_sheet(xml: &str, shared: &[String]) -> Sheet {
+    let mut total = 0usize;
     let mut r = Reader::from_str(xml);
     let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
     let mut row: HashMap<usize, String> = HashMap::new();
@@ -862,7 +943,9 @@ fn xlsx_sheet(xml: &str, shared: &[String]) -> Sheet {
                         if !formula.trim().is_empty() {
                             v = format!("{v} (={})", formula.trim());
                         }
+                        let v = clip(v, MAX_CELL_CHARS);
                         if !v.trim().is_empty() {
+                            total += v.len();
                             row.insert(c, v);
                         }
                     }
@@ -876,7 +959,7 @@ fn xlsx_sheet(xml: &str, shared: &[String]) -> Sheet {
                                 .collect(),
                         ));
                     }
-                    if rows.len() >= MAX_SHEET_ROWS {
+                    if rows.len() >= MAX_SHEET_ROWS || total >= MAX_SHEET_CHARS {
                         break;
                     }
                 }
@@ -906,7 +989,9 @@ fn csv(path: &Path, delim: char) -> Option<DocUnits> {
                 field.push('"');
                 chars.next();
             }
-            '"' => quoted = !quoted,
+            // A quote opens quoting only at the start of a field (`5" screen` is plain text).
+            '"' if quoted => quoted = false,
+            '"' if field.is_empty() => quoted = true,
             c if c == delim && !quoted => row.push(std::mem::take(&mut field)),
             '\r' if !quoted => {}
             '\n' if !quoted => {
@@ -1113,10 +1198,14 @@ fn ods(path: &Path) -> Option<DocUnits> {
             .find(|a| local(a.key.as_ref()) == name)
             .map(|a| attr_value(&a.value))
     };
+    let mut total = 0usize;
     let push_cell = |row: &mut Vec<String>, cell: &str, formula: &str, repeat: usize| {
-        let mut v = cell.trim().to_string();
+        let mut v = clip(cell.trim().to_string(), MAX_CELL_CHARS);
         if !formula.is_empty() {
-            v = format!("{v} ({})", formula.trim_start_matches("of:"));
+            v = format!(
+                "{v} ({})",
+                clip(formula.trim_start_matches("of:").into(), MAX_CELL_CHARS)
+            );
         }
         // Empty repeats run to the sheet's last column; trailing ones are dropped per row.
         for _ in 0..repeat.min(MAX_COLS) {
@@ -1148,7 +1237,7 @@ fn ods(path: &Path) -> Option<DocUnits> {
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(1);
                     if !is_start {
-                        row_num += row_repeat;
+                        row_num = row_num.saturating_add(row_repeat);
                     }
                 }
                 b"table-cell" | b"covered-table-cell" => {
@@ -1176,7 +1265,11 @@ fn ods(path: &Path) -> Option<DocUnits> {
             continue;
         }
         match ev {
-            Ok(Event::Text(t)) if para_depth > 0 && skip == 0 => cell.push_str(&t.xml10_content()),
+            Ok(Event::Text(t))
+                if para_depth > 0 && skip == 0 && cell.len() < MAX_CELL_CHARS * 4 =>
+            {
+                cell.push_str(&t.xml10_content())
+            }
             Ok(Event::GeneralRef(g)) if para_depth > 0 && skip == 0 => {
                 if let Some(s) = ref_text(&g) {
                     cell.push_str(&s);
@@ -1197,14 +1290,17 @@ fn ods(path: &Path) -> Option<DocUnits> {
                         continue;
                     };
                     if row.is_empty() {
-                        row_num += row_repeat;
+                        row_num = row_num.saturating_add(row_repeat);
                         continue;
                     }
+                    let row_chars: usize = row.iter().map(String::len).sum();
                     for _ in 0..row_repeat.min(MAX_SHEET_ROWS) {
-                        row_num += 1;
-                        if sheet.rows.len() < MAX_SHEET_ROWS {
-                            sheet.rows.push((row_num, row.clone()));
+                        row_num = row_num.saturating_add(1);
+                        if sheet.rows.len() >= MAX_SHEET_ROWS || total >= MAX_DOC_CHARS {
+                            break;
                         }
+                        total += row_chars;
+                        sheet.rows.push((row_num, row.clone()));
                     }
                 }
                 _ => {}
@@ -1317,14 +1413,21 @@ fn epub(path: &Path) -> Option<DocUnits> {
     }
     let title_re = Regex::new(r"(?is)<(h1|h2|title)\b[^>]*>(.*?)</(h1|h2|title)>").unwrap();
     let (mut units, mut labels) = (Vec::new(), Vec::new());
-    for n in order {
+    // A part listed twice in the spine is read once; the whole book is capped.
+    let mut seen = HashSet::new();
+    let mut total = 0usize;
+    for n in order.into_iter().take(MAX_PDF_PAGES) {
+        if !seen.insert(n.clone()) || total >= MAX_DOC_CHARS {
+            continue;
+        }
         let Some(raw) = zip_text(path, &n) else {
             continue;
         };
-        let t = html_text(&raw);
+        let t = clip(html_text(&raw), MAX_UNIT_CHARS * 3);
         if t.len() < 40 {
             continue;
         }
+        total += t.len();
         let title = title_re
             .captures(&raw)
             .map(|c| html_text(&c[2]).chars().take(80).collect::<String>())
@@ -2060,7 +2163,7 @@ mod tests {
         let p = write(d.path(), "slow.txt", "one\n\ntwo");
         // A zero budget can't wait for the parse, but the parse still fills the cache.
         let first = load_cached_within(&p, std::time::Duration::ZERO);
-        let mut cached_later = first.is_some();
+        let mut cached_later = matches!(first, Load::Ready(_));
         for _ in 0..100 {
             if cached_later {
                 break;
@@ -2069,7 +2172,10 @@ mod tests {
             cached_later = cached(&p).is_some();
         }
         assert!(cached_later);
-        assert!(load_cached_within(&p, std::time::Duration::ZERO).is_some());
+        assert!(matches!(
+            load_cached_within(&p, std::time::Duration::ZERO),
+            Load::Ready(_)
+        ));
     }
 
     #[test]
@@ -2258,12 +2364,69 @@ mod tests {
         let p = write(
             d.path(),
             "people.csv",
-            "\u{feff}name,note\n\"Lee, A.\",\"said \"\"hi\"\"\"\nKim,\"two\nlines\"\n",
+            "\u{feff}name,note\n\"Lee, A.\",\"said \"\"hi\"\"\"\nKim,\"two\nlines\"\nTV,5\" screen\nLast,row\n",
         );
         let doc = load(&p).unwrap();
         assert_eq!(doc.units[1], "Lee, A. | said \"hi\"");
         assert_eq!(doc.units[2], "Kim | two lines");
         assert_eq!(doc.labels[2], "people.csv!R3");
+        assert_eq!(doc.units[3], "TV | 5\" screen");
+        assert_eq!(doc.units[4], "Last | row");
+    }
+
+    #[test]
+    fn repeated_content_cannot_blow_up_memory() {
+        let d = tempfile::tempdir().unwrap();
+        // One 1 MB shared string referenced by every cell of 5,000 rows x 30 columns.
+        let p = d.path().join("bomb.xlsx");
+        let mut cells = String::new();
+        for c in 0..30 {
+            cells += &format!(
+                r#"<c r="{}1" t="s"><v>0</v></c>"#,
+                (b'A' + (c % 26) as u8) as char
+            );
+        }
+        let rows: String = (1..=5000)
+            .map(|r| {
+                format!(
+                    r#"<row r="{r}">{}</row>"#,
+                    cells.replace("1\"", &format!("{r}\""))
+                )
+            })
+            .collect();
+        zip_file(
+            &p,
+            &[
+                (
+                    "xl/sharedStrings.xml",
+                    &format!("<sst><si><t>{}</t></si></sst>", "x".repeat(1_000_000)),
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    &format!("<worksheet><sheetData>{rows}</sheetData></worksheet>"),
+                ),
+            ],
+        );
+        let doc = load(&p).unwrap();
+        let total: usize = doc.units.iter().map(String::len).sum();
+        assert!(
+            total <= MAX_SHEET_CHARS + MAX_COLS * (MAX_CELL_CHARS + 3) * 2,
+            "{total}"
+        );
+        // One slide listed 2,000 times is read once.
+        let p = d.path().join("bomb.pptx");
+        let ids: String = (0..2000)
+            .map(|i| format!(r#"<p:sldId id="{i}" r:id="rId1"/>"#))
+            .collect();
+        zip_file(
+            &p,
+            &[
+                ("ppt/presentation.xml", &format!(r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"#)),
+                ("ppt/_rels/presentation.xml.rels", r#"<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>"#),
+                ("ppt/slides/slide1.xml", "<p:sld xmlns:a=\"a\" xmlns:p=\"p\"><a:p><a:r><a:t>Only slide</a:t></a:r></a:p></p:sld>"),
+            ],
+        );
+        assert_eq!(load(&p).unwrap().units.len(), 1);
     }
 
     #[test]
