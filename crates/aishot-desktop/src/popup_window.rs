@@ -750,7 +750,9 @@ impl PopupWindow {
         }
         // Resize after this update: this also runs from the OS's deactivate message, and a
         // resize inside it would re-enter the UI framework.
-        cx.defer_in(window, move |_, window, _| window.resize(size(px(w), px(h))));
+        cx.defer_in(window, move |_, window, _| {
+            window.resize(size(px(w), px(h)))
+        });
         cx.notify();
     }
 
