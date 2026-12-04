@@ -34,6 +34,8 @@ pub struct SettingsWindow {
     api_key_input: Entity<InputState>,
     chip_apps_input: Entity<InputState>,
     status_note: SharedString,
+    /// Browsers with the AIShot host registered (read on open and after Connect).
+    connected_browsers: Vec<&'static str>,
 }
 
 impl SettingsWindow {
@@ -70,6 +72,7 @@ impl SettingsWindow {
             api_key_input,
             chip_apps_input,
             status_note: "".into(),
+            connected_browsers: connected_browsers(),
         };
         view.refresh_rows(cx);
         // Always ask the active provider for its current model list when Settings opens.
@@ -335,6 +338,111 @@ impl SettingsWindow {
     }
 }
 
+impl SettingsWindow {
+    /// Context: the open-windows block and the browser extension link.
+    fn render_context_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.state.context_settings_snapshot();
+        let connected = &self.connected_browsers;
+        let status = if connected.is_empty() {
+            "Not connected. Connect, then install the AIShot Page Context extension in your browser."
+                .to_string()
+        } else {
+            format!("Connected: {}", connected.join(", "))
+        };
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(8.0))
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .child(
+                Switch::new("open-windows")
+                    .checked(settings.include_open_windows)
+                    .label("Include the titles of other open windows and browser tabs")
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        let mut s = this.state.context_settings_snapshot();
+                        s.include_open_windows = *on;
+                        this.state.save_context_settings(s);
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                "Password managers and private windows are listed only as \"Protected app\".",
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(SharedString::from(status)),
+                    )
+                    .child(
+                        Button::new("browser-connect")
+                            .small()
+                            .label(if connected.is_empty() {
+                                "Connect browsers"
+                            } else {
+                                "Reconnect"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.status_note = match connect_browsers() {
+                                    Ok(names) if names.is_empty() => {
+                                        "No supported browser found.".into()
+                                    }
+                                    Ok(names) => format!("Connected: {}.", names.join(", ")).into(),
+                                    Err(e) => format!("Couldn't connect the browsers: {e}").into(),
+                                };
+                                this.connected_browsers = connected_browsers();
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}
+
+/// The AIShot program that speaks native messaging: `aishot` next to this app.
+fn host_exe() -> std::path::PathBuf {
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    dir.join(if cfg!(windows) {
+        "aishot.exe"
+    } else {
+        "aishot"
+    })
+}
+
+fn connected_browsers() -> Vec<&'static str> {
+    aishot_platform::browser_host::status(
+        aishot_context::web_store::NATIVE_HOST_NAME,
+        &host_exe(),
+        &aishot_core::db::data_dir(),
+    )
+    .into_iter()
+    .filter(|s| s.registered)
+    .map(|s| s.name)
+    .collect()
+}
+
+fn connect_browsers() -> std::io::Result<Vec<&'static str>> {
+    use aishot_context::web_store::{CHROME_EXTENSION_ORIGIN, FIREFOX_ADDON_ID, NATIVE_HOST_NAME};
+    let exe = host_exe();
+    let spec = aishot_platform::browser_host::HostSpec {
+        name: NATIVE_HOST_NAME,
+        exe: &exe,
+        chrome_origin: CHROME_EXTENSION_ORIGIN,
+        firefox_id: FIREFOX_ADDON_ID,
+    };
+    aishot_platform::browser_host::register(&spec, &aishot_core::db::data_dir())
+        .map(|list| list.into_iter().map(|b| b.name()).collect())
+}
+
 /// Split the "apps where the chip is off" field: commas or new lines, trimmed, no blanks or
 /// case-insensitive duplicates.
 fn parse_app_list(raw: &str) -> Vec<String> {
@@ -511,6 +619,7 @@ impl Render for SettingsWindow {
                     ),
             )
             .child(self.render_chip_section(cx))
+            .child(self.render_context_section(cx))
             .child(
                 v_flex()
                     .gap_2()

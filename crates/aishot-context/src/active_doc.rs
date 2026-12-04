@@ -944,6 +944,7 @@ pub fn build_doc_source_context(
         scope_desc: window.scope,
         text: window.text,
         has_window_image: false,
+        session: String::new(),
     })
 }
 

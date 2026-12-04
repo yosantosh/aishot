@@ -91,6 +91,18 @@ impl Denylist {
     pub fn is_protected(&self, process: &str, window_title: &str) -> bool {
         self.check(process, window_title) == Protection::Protected
     }
+
+    /// A browser tab (web vaults have no process of their own): the title markers, plus the
+    /// password-manager names appearing in the tab title ("Bitwarden Web Vault").
+    pub fn is_protected_tab(&self, title: &str, url: &str) -> bool {
+        let t = title.to_lowercase();
+        let named = DEFAULT_PROCESSES
+            .iter()
+            .filter(|p| p.len() >= 6)
+            .chain(["vault", "sign in", "log in", "login"].iter())
+            .any(|p| t.contains(p));
+        named || self.is_protected("", title) || self.is_protected("", url)
+    }
 }
 
 /// Title shown in context and history instead of a protected window's real title.

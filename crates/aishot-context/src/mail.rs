@@ -722,6 +722,7 @@ pub fn build_mail_context(hit: &MailHit, win: Option<&WindowInfo>) -> SourceCont
             thread_text(&hit.thread)
         ),
         has_window_image: false,
+        session: String::new(),
     }
 }
 

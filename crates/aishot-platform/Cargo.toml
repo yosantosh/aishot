@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 aishot-core = { path = "../aishot-core" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 dirs.workspace = true
 xcap.workspace = true

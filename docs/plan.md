@@ -1,5 +1,7 @@
 # AIShot Master Plan (v2, 20 phases)
 
+> **Build order and new phases (F, U, Q, A, S tracks) now live in `docs/founder_plan_extention.md` (v3, 2026-12-04).** This file keeps the original phase specs, the workflow (section 1), the architecture, and the latency budgets.
+
 Replaces `implementation_plan_gemini.md`. We rebuild from Phase 1. Existing code in `crates/` is treated as a draft:
 each phase audits the matching code first, keeps what passes that phase's acceptance checks, and rewrites the rest.
 `extension/`, `daemon/`, `browser/`, `tests/` (Linux GNOME version) stay working and are used as the behavior reference.
@@ -67,7 +69,7 @@ Local machine is low-spec Windows. **Never compile Rust locally.** Use the `code
 - Windows `.exe` is cross-compiled in the codespace and **run manually on this Windows machine** for UI and UIA checks.
 - Gaps the codespace cannot cover: Windows-only `#[cfg(windows)]` unit tests cannot *run* on Linux, and macOS binaries cannot be built there. GitHub Actions `windows-latest` (tests) and `macos-latest` (build, test, `.app`/`.dmg` artifact) jobs fill the gap. Add `-Action ci-mac` to cs-build to trigger the workflow and download the `.dmg` artifact with `gh run download`.
 - Each phase ends with: `check`, `test`, `fmt-clippy` green, plus `win-release` when the phase touches runtime behavior, plus the phase's manual checks.
-- Skills to load per phase: `rust-best-practices` always; `gpui-kit` + `gpui-kit-design-guides` for UI phases; `aishot-gpui-ui` for desktop crates; `rust-concurrency` for async/threads; `rust-port` when porting from `daemon/*.py`.
+- Skills to load per phase: `rust-best-practices` always; `gpui-kit` + `gpui-kit-design-guides` for UI phases; `aishot-gpui-ui` for desktop crates; `rust-security-review` for unsafe, FFI, and async-heavy code; `rust-port` when porting from `daemon/*.py`.
 
 ---
 
@@ -205,19 +207,19 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Deliverables**: `ActiveFileResolver` + extractors; PDF recipe: file name, pages current-2..current+1, ToC/headings.
 - **Acceptance**: fixture tests per format; selection-to-page location test; Word/Acrobat/Edge-PDF manual check.
 
-### Phase 11. Browser context
+### Phase 11. Browser context (done, D23)
 - **Goal**: E5, page context + open tabs.
 - **Scope**: review `browser/` extension (MV3), make it Chrome/Edge/Firefox compatible; Rust native-messaging host replacing `native_host.py`; extension sends on demand: URL, title, main content (readability-style), selection surroundings, headings, open tab titles/URLs (with permission), page language; host registration (HKCU registry, macOS/Linux manifests) from Settings; L1 fallback when the extension is absent; skip incognito.
 - **Deliverables**: `aishot-native-host` binary, updated extension, `WebEnricher`.
 - **Acceptance**: works with and without extension; host rejects other extension IDs; size limits tested.
 
-### Phase 12. Email context
+### Phase 12. Email context (done, D19, D20, D23)
 - **Goal**: E7 email example: current email + earlier messages in the thread.
 - **Scope**: web mail (Gmail, Outlook web) via extension DOM thread reading; New Outlook / classic Outlook via UIA reading pane + conversation list; Thunderbird/Betterbird (mbox, thread by `References`/`In-Reply-To`); Mailspring (SQLite read-only); port `daemon/mail_context.py`. Recipe: subject, participants, current message, last 2 to 4 earlier messages summarized/truncated.
 - **Deliverables**: `MailEnricher`.
 - **Acceptance**: fixture tests for mbox threading and Mailspring DB; manual Gmail + Outlook check.
 
-### Phase 13. Session context and app category adapters
+### Phase 13. Session context and app category adapters (done, D23)
 - **Goal**: E5/E6, "what else is the user doing", and light per-category enrichment.
 - **Scope**: list visible windows (title, app, monitor, z-order), active window, browser tab titles from Phase 11; category classifier (exe name + window class + a11y hints, user-overridable); small adapters only where L1/L2 are weak: File Explorer (current folder, selected files), terminals (visible buffer), code editors (file path, language), chat apps; denylisted windows are listed as "hidden".
 - **Deliverables**: `WindowLister`, `AppClassifier`, adapters.

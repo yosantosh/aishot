@@ -21,7 +21,9 @@ const USAGE: &str = "Usage: aishot <command>
   ask <prompt>           ask the default provider
   mail-context <app> <text>  show the email + thread context for a selection
   a11y-dump <title> [text]   what AIShot reads from a window (structure only; --text shows content)
-  doc-context <title|file> [text]  the open file AIShot finds and the part it sends (--text shows it)";
+  doc-context <title|file> [text]  the open file AIShot finds and the part it sends (--text shows it)
+  browser connect|disconnect|status  link the AIShot browser extension with installed browsers
+  windows [--text]       the open windows and their categories, as AIShot sees them";
 
 #[tokio::main]
 async fn main() {
@@ -29,8 +31,13 @@ async fn main() {
     aishot_core::logging::init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Chrome, Edge, Brave pass `chrome-extension://<id>/`; Firefox passes the host manifest path
+    // and the add-on id.
     if args.first().map(String::as_str) == Some("--native-host")
         || args.iter().any(|a| a.starts_with("chrome-extension://"))
+        || args
+            .iter()
+            .any(|a| a == aishot_context::web_store::FIREFOX_ADDON_ID)
     {
         run_native_host(&args);
         return;
@@ -130,6 +137,93 @@ async fn main() {
             if show_text {
                 if let Some(c) = ctx {
                     println!("---\n{}", c.text);
+                }
+            }
+        }
+        Some("browser") => {
+            // Connect the AIShot browser extension: register this program as its native
+            // messaging host with every installed browser.
+            use aishot_context::web_store::{
+                CHROME_EXTENSION_ORIGIN, FIREFOX_ADDON_ID, NATIVE_HOST_NAME,
+            };
+            use aishot_platform::browser_host;
+            let data_dir = aishot_core::db::data_dir();
+            let exe = std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .unwrap_or_default();
+            // `canonicalize` on Windows gives `\\?\C:\...`; browsers want a plain path.
+            let exe = std::path::PathBuf::from(
+                exe.to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .to_string(),
+            );
+            match args.get(1).map(String::as_str) {
+                Some("connect") => {
+                    let spec = browser_host::HostSpec {
+                        name: NATIVE_HOST_NAME,
+                        exe: &exe,
+                        chrome_origin: CHROME_EXTENSION_ORIGIN,
+                        firefox_id: FIREFOX_ADDON_ID,
+                    };
+                    match browser_host::register(&spec, &data_dir) {
+                        Ok(list) if list.is_empty() => {
+                            println!("No supported browser found (Chrome, Edge, Brave, Chromium, Vivaldi, Opera, Firefox).")
+                        }
+                        Ok(list) => {
+                            let names: Vec<&str> = list.iter().map(|b| b.name()).collect();
+                            println!("Connected: {}", names.join(", "));
+                        }
+                        Err(e) => {
+                            eprintln!("Couldn't connect the browsers: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                Some("disconnect") => {
+                    if let Err(e) = browser_host::unregister(NATIVE_HOST_NAME, &data_dir) {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                    println!("Disconnected from every browser.");
+                }
+                _ => {
+                    let rows = browser_host::status(NATIVE_HOST_NAME, &exe, &data_dir);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rows).unwrap_or_default()
+                    );
+                }
+            }
+        }
+        Some("windows") => {
+            // The open-windows list AIShot would send, with each window's category.
+            let s = aishot_context::session::session_snapshot(
+                aishot_platform::windows::active_window().as_ref(),
+                &aishot_context::web_store::WebContextStore::new(),
+            );
+            let show_titles = args.iter().any(|a| a == "--text");
+            for w in &s.windows {
+                println!(
+                    "{}{:<10} {:<8} {}",
+                    if w.focused { "* " } else { "  " },
+                    format!("{:?}", w.category).to_lowercase(),
+                    w.app,
+                    if w.hidden {
+                        "(hidden)".to_string()
+                    } else if show_titles {
+                        w.title.clone()
+                    } else {
+                        format!("title {} chars", w.title.chars().count())
+                    }
+                );
+            }
+            println!("browser tabs: {}", s.tabs.len());
+            if show_titles {
+                for t in &s.tabs {
+                    println!("  {}{}", if t.active { "* " } else { "  " }, t.title);
+                }
+                if let Some(a) = &s.active_detail {
+                    println!("---\n{a}");
                 }
             }
         }
@@ -441,6 +535,13 @@ fn run_native_host(args: &[String]) {
     let mut writer = BufWriter::new(stdout.lock());
     let data_dir = aishot_core::db::data_dir();
     while let Ok(Some(msg)) = read_native_message(&mut reader) {
+        // An unreadable frame comes back empty (no kind, no text): answer and keep going.
+        if msg.kind.is_empty() && msg.selected.is_empty() {
+            if write_native_message(&mut writer, false).is_err() {
+                break;
+            }
+            continue;
+        }
         // Re-read each time: the desktop app writes a new port and token on every start.
         let ok = ipc::read_info(&data_dir)
             .and_then(|info| ipc::send(&info, &msg))

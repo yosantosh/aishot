@@ -13,7 +13,9 @@
 use std::time::{Duration, Instant};
 
 use aishot_platform::windows::WindowInfo;
-use uiautomation::patterns::{UIPatternType, UITextPattern, UIValuePattern};
+use uiautomation::patterns::{
+    UIPatternType, UISelectionItemPattern, UITextPattern, UIValuePattern,
+};
 use uiautomation::types::{ControlType, TextPatternRangeEndpoint, TextUnit, TreeScope, UIProperty};
 use uiautomation::{UIAutomation, UIElement};
 
@@ -336,6 +338,55 @@ fn viewer_fields_blocking(hwnd: isize) -> Option<(String, String)> {
         .map(|e| value(&e))
         .unwrap_or_default();
     Some((address, page))
+}
+
+/// Titles of a browser window's tabs, from its tab strip (`TabItem` elements): one
+/// `FindAll` call (about 340 ms for 16 tabs on a low-end PC), on a worker thread with a hard
+/// timeout. The selected tab is reported too.
+pub fn tab_titles(win: &WindowInfo, budget: Duration) -> Option<Vec<(String, bool)>> {
+    let hwnd = win.id as isize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("aishot-uia-tabs".into())
+        .spawn(move || {
+            let _ = tx.send(tab_titles_blocking(hwnd));
+        })
+        .ok()?;
+    rx.recv_timeout(budget).ok().flatten()
+}
+
+fn tab_titles_blocking(hwnd: isize) -> Option<Vec<(String, bool)>> {
+    let auto = UIAutomation::new().ok()?;
+    let cache = auto.create_cache_request().ok()?;
+    cache.add_property(UIProperty::Name).ok()?;
+    cache
+        .add_property(UIProperty::SelectionItemIsSelected)
+        .ok()?;
+    cache.add_pattern(UIPatternType::SelectionItem).ok()?;
+    let root = auto.element_from_handle(hwnd.into()).ok()?;
+    let cond = auto
+        .create_property_condition(
+            UIProperty::ControlType,
+            (ControlType::TabItem as i32).into(),
+            None,
+        )
+        .ok()?;
+    let tabs = root
+        .find_all_build_cache(TreeScope::Descendants, &cond, &cache)
+        .ok()?;
+    Some(
+        tabs.iter()
+            .take(100)
+            .filter_map(|t| {
+                let name = t.get_cached_name().ok()?;
+                let selected = t
+                    .get_cached_pattern::<UISelectionItemPattern>()
+                    .and_then(|p| p.is_cached_selected())
+                    .unwrap_or(false);
+                (!name.trim().is_empty()).then(|| (name.chars().take(300).collect(), selected))
+            })
+            .collect(),
+    )
 }
 
 /// MSAA snapshot (LibreOffice and other apps without native UI Automation).

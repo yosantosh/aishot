@@ -222,7 +222,9 @@ impl SelectionChip {
         );
         let st = Arc::clone(&state);
         let task = cx.background_executor().spawn(async move {
-            let context = st.context.resolve_selection_context(&text, win.as_ref());
+            let context = st.resolve_with_session(win.as_ref(), || {
+                st.context.resolve_selection_context(&text, win.as_ref())
+            });
             (text, context)
         });
         cx.spawn(async move |cx| {

@@ -30,6 +30,8 @@ pub struct AppState {
     pub platform: Platform,
     pub prefs: Arc<Mutex<AppPreferences>>,
     pub selection: Mutex<aishot_core::config::SelectionSettings>,
+    /// Open-windows block on/off and app category overrides.
+    pub context_settings: Mutex<aishot_core::config::ContextSettings>,
     /// True while the capture overlay is open, so the selection watcher ignores its drags.
     pub capture_active: Arc<AtomicBool>,
     /// When the overlay last closed. The release that finished an overlay drag reaches the
@@ -85,6 +87,7 @@ impl AppState {
                 style,
             })),
             selection: Mutex::new(config.selection.clone()),
+            context_settings: Mutex::new(config.context.clone()),
             capture_active: Arc::new(AtomicBool::new(false)),
             capture_closed_at: Mutex::new(None),
             cached_providers: Arc::new(Mutex::new(Vec::new())),
@@ -179,6 +182,53 @@ impl AppState {
         if let Err(e) = config.save(&path) {
             tracing::warn!("couldn't save selection settings: {e}");
         }
+    }
+
+    pub fn context_settings_snapshot(&self) -> aishot_core::config::ContextSettings {
+        self.context_settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn save_context_settings(&self, settings: aishot_core::config::ContextSettings) {
+        *self
+            .context_settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = settings.clone();
+        let path = Config::default_path();
+        let mut config = Config::load(&path).unwrap_or_default();
+        config.context = settings;
+        if let Err(e) = config.save(&path) {
+            tracing::warn!("couldn't save context settings: {e}");
+        }
+    }
+
+    /// Resolve the context with `resolve` while the open-windows block (other windows, browser
+    /// tabs) is read on another thread when the setting is on, so it adds no time to the ask.
+    /// Call off the UI thread.
+    pub fn resolve_with_session(
+        &self,
+        win: Option<&aishot_platform::windows::WindowInfo>,
+        resolve: impl FnOnce() -> aishot_core::prompt::SourceContext,
+    ) -> aishot_core::prompt::SourceContext {
+        let s = self.context_settings_snapshot();
+        if !s.include_open_windows {
+            return resolve();
+        }
+        let blank = aishot_core::prompt::SourceContext::default();
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| {
+                self.context
+                    .with_session(blank, win, &s.app_categories)
+                    .session
+            });
+            let mut ctx = resolve();
+            if ctx.window_title != aishot_core::security::denylist::PROTECTED_TITLE {
+                ctx.session = session.join().unwrap_or_default();
+            }
+            ctx
+        })
     }
 
     /// Make `provider_id` active with `model_id`. The model always belongs to this provider: an

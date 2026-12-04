@@ -99,7 +99,9 @@ fn trigger_capture(
         let win = st.platform.windows.active_window();
         let cursor = st.platform.windows.cursor_position();
         let overlays = capture_overlay::prepare_overlays(&st);
-        let ctx = st.context.resolve_window_context(win.as_ref());
+        let ctx = st.resolve_with_session(win.as_ref(), || {
+            st.context.resolve_window_context(win.as_ref())
+        });
         (overlays, win, cursor, ctx)
     });
     cx.spawn(async move |cx| {
@@ -150,9 +152,10 @@ fn trigger_selection(
     let st = Arc::clone(&state);
     let task = cx.background_executor().spawn(async move {
         let sel = st.platform.selection.read_selection()?;
-        let ctx = st
-            .context
-            .resolve_selection_context(&sel.text, sel.window.as_ref());
+        let ctx = st.resolve_with_session(sel.window.as_ref(), || {
+            st.context
+                .resolve_selection_context(&sel.text, sel.window.as_ref())
+        });
         Some((sel, ctx))
     });
     cx.spawn(async move |cx| {
@@ -184,9 +187,9 @@ fn trigger_quick_ask(
     cx: &mut App,
 ) {
     let st = Arc::clone(&state);
-    let task = cx
-        .background_executor()
-        .spawn(async move { st.context.resolve_window_context(None) });
+    let task = cx.background_executor().spawn(async move {
+        st.resolve_with_session(None, || st.context.resolve_window_context(None))
+    });
     cx.spawn(async move |cx| {
         let ctx = task.await;
         cx.update(|cx| {

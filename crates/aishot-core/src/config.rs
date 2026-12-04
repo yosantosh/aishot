@@ -121,10 +121,26 @@ impl Default for OutputSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextSettings {
     pub profile: ContextProfile,
+    /// Send the titles of other open windows and browser tabs with each ask (Phase 13).
+    pub include_open_windows: bool,
+    /// App category overrides: process name (lower case, no `.exe`) to category name
+    /// ("browser", "editor", "terminal", "office", "pdf", "mail", "chat", "files", "media",
+    /// "other").
+    pub app_categories: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for ContextSettings {
+    fn default() -> Self {
+        Self {
+            profile: ContextProfile::default(),
+            include_open_windows: true,
+            app_categories: Default::default(),
+        }
+    }
 }
 
 /// Whether AIShot may take the Print Screen key from the Windows Snipping Tool.

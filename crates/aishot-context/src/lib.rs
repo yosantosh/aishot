@@ -17,6 +17,7 @@ pub mod mail_apps;
 pub mod mail_outlook;
 pub mod mail_outlook_mac;
 pub mod mail_thunderbird;
+pub mod session;
 pub mod web_store;
 
 use std::sync::Arc;
@@ -57,7 +58,22 @@ impl ContextResolver {
             return protected_context();
         }
 
-        // 1. Browser extension (most accurate DOM section + URL + heading)
+        // 1. Browser extension. Webmail first: the whole thread read from the page (exact
+        // senders and dates); else the DOM section around the selection.
+        // Only on a webmail tab: a thread stored from another tab must never answer a question
+        // about a news page.
+        if is_browser_window(win_ref) && !mail_app_for(win_ref).is_empty() {
+            // The extension sends a selection's thread right after the selection: wait for it
+            // as briefly as for the section.
+            let wait = Duration::from_millis(350);
+            if let Some(mail) = self.web_store.mail_for_within(selected_text, win_ref, wait) {
+                let mut hit = web_store::mail_to_hit(&mail, selected_text);
+                if let Some(name) = mail::mail_app_name(win_ref) {
+                    hit.source = name.into();
+                }
+                return build_mail_context(&hit, win_ref);
+            }
+        }
         if let Some(ctx) = self.web_store.build_context(selected_text, win_ref) {
             return ctx;
         }
@@ -145,6 +161,22 @@ impl ContextResolver {
         }
 
         if is_browser_window(win_ref) {
+            // Webmail: the open thread. Else the page's main content (sent when the tab became
+            // visible), else the section around the last selection on that tab.
+            if let Some(mail) = self
+                .web_store
+                .mail_for("", win_ref)
+                .filter(|_| !mail_app_for(win_ref).is_empty())
+            {
+                let mut hit = web_store::mail_to_hit(&mail, "");
+                if let Some(name) = mail::mail_app_name(win_ref) {
+                    hit.source = name.into();
+                }
+                return build_mail_context(&hit, win_ref);
+            }
+            if let Some(page) = self.web_store.page_for_window(win_ref) {
+                return web_store::page_to_source_context(&page, win_ref);
+            }
             if let Some(item) = self.web_store.for_window(win_ref, Duration::from_secs(600)) {
                 if !item.context.is_empty() {
                     return web_store::item_to_source_context(&item, win_ref);
@@ -215,6 +247,34 @@ impl ContextResolver {
         }
 
         base_window_context(win_ref)
+    }
+}
+
+impl ContextResolver {
+    /// Add the open-windows block (other windows, browser tabs, active-window detail) to
+    /// `ctx`. Skipped for protected windows. `overrides` maps process names to categories.
+    pub fn with_session(
+        &self,
+        mut ctx: SourceContext,
+        win: Option<&WindowInfo>,
+        overrides: &std::collections::BTreeMap<String, String>,
+    ) -> SourceContext {
+        if ctx.window_title == PROTECTED_TITLE {
+            return ctx;
+        }
+        let active = win
+            .cloned()
+            .or_else(aishot_platform::windows::active_window);
+        let s = session::session_from(
+            aishot_platform::windows::list_windows(),
+            aishot_platform::screen::monitor_placements(),
+            active.as_ref(),
+            &self.web_store,
+            overrides,
+            &Denylist::default(),
+        );
+        ctx.session = s.to_prompt_text();
+        ctx
     }
 }
 

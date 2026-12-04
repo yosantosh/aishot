@@ -61,6 +61,7 @@ pub fn assemble_a11y_context(
         scope_desc: "visible text read from the active application window".into(),
         text: window,
         has_window_image: false,
+        session: String::new(),
     })
 }
 
@@ -101,6 +102,32 @@ pub fn viewer_fields(win: &WindowInfo) -> Option<(String, String)> {
         return None;
     }
     crate::a11y_win::viewer_fields(win, std::time::Duration::from_millis(300))
+}
+
+/// Tab titles of a browser window from its tab strip (no extension needed), with whether
+/// each is the selected tab. `None` where the OS reader is unavailable.
+pub fn browser_tab_titles(win: &WindowInfo) -> Option<Vec<(String, bool)>> {
+    let budget = std::time::Duration::from_millis(600);
+    #[cfg(target_os = "windows")]
+    {
+        if win.id == 0 {
+            return None;
+        }
+        crate::a11y_win::tab_titles(win, budget)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::a11y_mac::tab_titles(win, budget)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::a11y_linux::tab_titles(win, budget)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (win, budget);
+        None
+    }
 }
 
 /// The document (a `file://` URL) the app's focused window shows, from `AXDocument`.

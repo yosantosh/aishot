@@ -527,6 +527,7 @@ pub fn context_from_snapshot(
         scope_desc: scope.into(),
         text: window_around_text(text, selected),
         has_window_image: false,
+        session: String::new(),
     })
 }
 

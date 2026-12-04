@@ -211,6 +211,75 @@ async fn walk(conn: &zbus::Connection, frame: AccessibleProxy<'_>, deadline: Ins
     snap
 }
 
+/// Names of `PageTab` nodes (browser tab strips) under the active frame, with whether each is
+/// selected. Walks only until tabs are found, at most 600 nodes.
+async fn walk_tabs(
+    conn: &zbus::Connection,
+    frame: AccessibleProxy<'_>,
+    deadline: Instant,
+) -> Vec<(String, bool)> {
+    let dest = frame.inner().destination().to_string();
+    let mut stack = vec![(frame.inner().path().to_string(), 0usize)];
+    let mut out = Vec::new();
+    let mut visited = 0usize;
+    while let Some((path, depth)) = stack.pop() {
+        visited += 1;
+        if visited > 600 || out.len() >= 100 || Instant::now() > deadline {
+            break;
+        }
+        let Some(acc) = proxy(conn, dest.clone(), path).await else {
+            continue;
+        };
+        let Ok(role) = acc.get_role().await else {
+            continue;
+        };
+        if role == AtRole::PageTab {
+            let name = acc.name().await.unwrap_or_default();
+            let state = acc.get_state().await.unwrap_or_default();
+            if !name.trim().is_empty() {
+                out.push((
+                    name.chars().take(300).collect(),
+                    state.contains(State::Selected),
+                ));
+            }
+            continue;
+        }
+        // Tab strips are in the window's chrome, never inside the page.
+        if matches!(role, AtRole::DocumentWeb | AtRole::DocumentFrame) || depth >= 20 {
+            continue;
+        }
+        let kids = acc.get_children().await.unwrap_or_default();
+        for k in kids.into_iter().take(MAX_CHILDREN).rev() {
+            stack.push((k.path_as_str().to_string(), depth + 1));
+        }
+    }
+    out
+}
+
+/// Browser tab titles of the window's application, within `budget`.
+pub fn tab_titles(win: &WindowInfo, budget: Duration) -> Option<Vec<(String, bool)>> {
+    if win.pid == 0 {
+        return None;
+    }
+    let pid = win.pid;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("aishot-atspi-tabs".into())
+        .spawn(move || {
+            let deadline = Instant::now() + budget;
+            let tabs = futures_lite::future::block_on(async move {
+                let conn = a11y_connection().await?;
+                let frame = app_frame(&conn, pid).await?;
+                Some(walk_tabs(&conn, frame, deadline).await)
+            });
+            let _ = tx.send(tabs);
+        })
+        .ok()?;
+    rx.recv_timeout(budget + Duration::from_millis(100))
+        .ok()
+        .flatten()
+}
+
 /// AT-SPI snapshot of the window's application, within `budget`.
 pub fn snapshot(win: &WindowInfo, budget: Duration) -> Option<Snapshot> {
     if win.pid == 0 {

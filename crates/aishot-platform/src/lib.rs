@@ -4,6 +4,7 @@
 //! [`mock`] implementations in tests on any OS.
 
 pub mod autostart;
+pub mod browser_host;
 pub mod clipboard;
 pub mod hotkey;
 pub mod instance;

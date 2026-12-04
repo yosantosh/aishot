@@ -24,7 +24,7 @@ base64.workspace = true
 uiautomation.workspace = true
 # MSAA (IAccessible) for apps without native UI Automation (LibreOffice). Same version and
 # features uiautomation already pulls in, so no new crate is built.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Web_InternetExplorer"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # AT-SPI2 accessibility (same versions and features GPUI's accesskit_unix already builds).

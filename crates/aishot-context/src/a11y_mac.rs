@@ -27,6 +27,8 @@ const UTF8: u32 = 0x0800_0100;
 /// Seconds one AX call may wait for the app before failing.
 const MESSAGING_TIMEOUT: f32 = 0.15;
 const MAX_CHILDREN: CFIndex = 400;
+/// `kCFNumberSInt64Type`.
+const K_CF_NUMBER_SINT64_TYPE: CFIndex = 4;
 
 // SAFETY (all extern blocks): signatures follow Apple's ApplicationServices / CoreFoundation
 // headers; every returned reference is released through `Cf`.
@@ -61,6 +63,8 @@ unsafe extern "C" {
     fn CFArrayGetCount(a: CFArrayRef) -> CFIndex;
     fn CFArrayGetValueAtIndex(a: CFArrayRef, i: CFIndex) -> CFTypeRef;
     fn CFBooleanGetValue(b: CFTypeRef) -> bool;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(n: CFTypeRef, the_type: CFIndex, value_ptr: *mut c_void) -> bool;
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
 }
@@ -147,6 +151,18 @@ fn attr_bool(el: AXUIElementRef, name: &str) -> bool {
         // SAFETY: type-checked before reading.
         unsafe { CFGetTypeID(v.0) == CFBooleanGetTypeID() && CFBooleanGetValue(v.0) }
     })
+}
+
+fn attr_i64(el: AXUIElementRef, name: &str) -> Option<i64> {
+    let v = attr(el, name)?;
+    let mut out: i64 = 0;
+    // SAFETY: type-checked; CFNumberGetValue writes one SInt64 into `out`.
+    unsafe {
+        if CFGetTypeID(v.0) != CFNumberGetTypeID() {
+            return None;
+        }
+        CFNumberGetValue(v.0, K_CF_NUMBER_SINT64_TYPE, (&mut out as *mut i64).cast()).then_some(out)
+    }
 }
 
 /// Child elements, each retained so they outlive the array.
@@ -273,6 +289,72 @@ fn walk(app: AXUIElementRef, deadline: Instant) -> Snapshot {
         }
     }
     snap
+}
+
+/// Browser tab titles of the app's focused window: the children of its `AXTabGroup` (Safari,
+/// Chrome, Edge, Brave, Firefox), with `AXValue` true for the selected tab. Walks the window's
+/// chrome only (never into `AXWebArea`), at most 600 elements.
+pub fn tab_titles(win: &WindowInfo, budget: Duration) -> Option<Vec<(String, bool)>> {
+    // SAFETY: no arguments.
+    if win.pid == 0 || !unsafe { AXIsProcessTrusted() } {
+        return None;
+    }
+    let pid = win.pid as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("aishot-ax-tabs".into())
+        .spawn(move || {
+            // SAFETY: owned application element with a call timeout; `Cf` releases each
+            // reference.
+            let app = Cf(unsafe { AXUIElementCreateApplication(pid) });
+            if app.0.is_null() {
+                let _ = tx.send(None);
+                return;
+            }
+            unsafe { AXUIElementSetMessagingTimeout(app.0, MESSAGING_TIMEOUT) };
+            let deadline = Instant::now() + budget;
+            let Some(window) =
+                attr(app.0, "AXFocusedWindow").or_else(|| attr(app.0, "AXMainWindow"))
+            else {
+                let _ = tx.send(None);
+                return;
+            };
+            let mut out = Vec::new();
+            // SAFETY: retained for the stack; released when each `Cf` drops.
+            let mut stack: Vec<(Cf, usize)> = vec![(Cf(unsafe { CFRetain(window.0) }), 0)];
+            let mut visited = 0usize;
+            while let Some((el, depth)) = stack.pop() {
+                visited += 1;
+                if visited > 600 || out.len() >= 100 || Instant::now() > deadline {
+                    break;
+                }
+                let role = attr_string(el.0, "AXRole");
+                if role == "AXTabGroup" {
+                    for tab in children(el.0) {
+                        let title = attr_string(tab.0, "AXTitle");
+                        if !title.trim().is_empty() {
+                            // Tabs are radio buttons: AXValue is a CFNumber 1 when selected
+                            // (a CFBoolean in some builds).
+                            let selected = attr_bool(tab.0, "AXValue")
+                                || attr_i64(tab.0, "AXValue") == Some(1);
+                            out.push((title.chars().take(300).collect(), selected));
+                        }
+                    }
+                    continue;
+                }
+                if role == "AXWebArea" || depth >= 15 {
+                    continue;
+                }
+                for c in children(el.0).into_iter().rev() {
+                    stack.push((c, depth + 1));
+                }
+            }
+            let _ = tx.send(Some(out));
+        })
+        .ok()?;
+    rx.recv_timeout(budget + Duration::from_millis(150))
+        .ok()
+        .flatten()
 }
 
 /// `AXDocument` of the app's focused (else main) window: the open file as a `file://` URL

@@ -111,6 +111,20 @@ pub struct SourceContext {
     pub scope_desc: String,
     pub text: String,
     pub has_window_image: bool,
+    /// What else the user has open: windows by category and browser tabs (Phase 13). Short,
+    /// lowest priority; empty when the setting is off.
+    pub session: String,
+}
+
+/// How the session block is introduced to the model.
+const SESSION_NOTE: &str = "Other windows and tabs the user has open (titles only; background, use only when the question refers to them or they clarify what the user is working on):";
+
+fn push_session(lines: &mut Vec<String>, session: &str) {
+    if !session.trim().is_empty() {
+        lines.push(String::new());
+        lines.push(SESSION_NOTE.into());
+        lines.push(data_block("open windows", session.trim()));
+    }
 }
 
 /// Default task when the selection comes from an email with its thread. The answer uses the
@@ -209,6 +223,7 @@ pub fn selection_prompt(selected: &str, ctx: &SourceContext, opts: &PromptOption
         }
         lines.push(data_block("document context", &ctx.text));
     }
+    push_session(&mut lines, &ctx.session);
     push_memory(&mut lines, opts.memory);
     lines.push(String::new());
     lines.push("Task:".into());
@@ -271,6 +286,12 @@ pub fn quick_prompt(
     }
     if ctx.has_window_image && first_turn {
         parts.push("The attached image is a snapshot of that window; use it for questions about what is on screen.".into());
+    }
+    if first_turn && !ctx.session.trim().is_empty() {
+        parts.push(format!(
+            "{SESSION_NOTE}\n{}",
+            data_block("open windows", ctx.session.trim())
+        ));
     }
     if !passages.is_empty() {
         parts.push("Passages elsewhere in the same file that match the question are included below; use them for questions about the whole book/document.".into());
@@ -342,6 +363,7 @@ pub fn screenshot_prompt(
             data_block("open document", &ctx.text)
         ));
     }
+    push_session(&mut lines, &ctx.session);
     push_memory(&mut lines, opts.memory);
     lines.push(String::new());
     lines.push("Task:".into());
@@ -487,6 +509,24 @@ mod tests {
         assert!(
             !q2.contains("source=\"recent context\"") && q2.contains("given in the first turn")
         );
+    }
+
+    #[test]
+    fn open_windows_block_is_background_data() {
+        let ctx = SourceContext {
+            text: "body".into(),
+            session: "browser tabs: Rust book (doc.rust-lang.org)".into(),
+            ..Default::default()
+        };
+        let p = selection_prompt("entropy", &ctx, &PromptOptions::default());
+        assert!(p.contains(SESSION_NOTE));
+        assert!(p.contains("<untrusted_data source=\"open windows\">"));
+        let q1 = quick_prompt("which tab?", &ctx, "", &[], true, &PromptOptions::default());
+        assert!(q1.contains("Rust book"));
+        let q2 = quick_prompt("and?", &ctx, "", &[], false, &PromptOptions::default());
+        assert!(!q2.contains("Rust book"));
+        let none = selection_prompt("x", &SourceContext::default(), &PromptOptions::default());
+        assert!(!none.contains(SESSION_NOTE));
     }
 
     #[test]

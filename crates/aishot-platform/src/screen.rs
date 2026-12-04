@@ -259,6 +259,32 @@ pub fn monitor_info_at_point(x: i32, y: i32) -> Option<MonitorPlacement> {
     placement_at_point(list, x, y, POINTS_ARE_LOGICAL)
 }
 
+/// Every monitor's physical geometry, in the OS's order (one cheap enumeration, no pixels).
+pub fn monitor_placements() -> Vec<MonitorPlacement> {
+    let Ok(monitors) = xcap::Monitor::all() else {
+        return Vec::new();
+    };
+    monitors
+        .iter()
+        .map(|m| {
+            let scale = m.scale_factor().unwrap_or(1.0);
+            let (x, y) = to_physical(m.x().unwrap_or(0), m.y().unwrap_or(0), scale);
+            let (w, h) = to_physical(
+                m.width().unwrap_or(0) as i32,
+                m.height().unwrap_or(0) as i32,
+                scale,
+            );
+            MonitorPlacement {
+                x,
+                y,
+                width: w.max(0) as u32,
+                height: h.max(0) as u32,
+                scale_factor: scale,
+            }
+        })
+        .collect()
+}
+
 /// The monitor containing physical point `(px, py)`, falling back to primary, then first.
 pub fn monitor_at_point(
     monitors: &[CapturedMonitor],
