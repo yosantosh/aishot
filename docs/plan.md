@@ -250,7 +250,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Deliverables**: parser + block model; fuzz tests (`cargo fuzz` or proptest); prompt templates; an eval script that asks 2 to 3 real models 20 sample questions and measures markup validity.
 - **Acceptance**: parser never panics on fuzz input; >= 95% valid outputs in the eval for the default model; parse cost per chunk well under 1 ms.
 
-### Phase 16. GPUI visual renderer
+### Phase 16. GPUI visual renderer (done, D25)
 - **Goal**: E13, beautiful output, render <= 100 ms.
 - **Scope**: GPUI components for each block (markdown text, code with highlighting + copy, tables, answer banner, steps, compare cards, callouts, badges, math as text fallback, SVG via `resvg` with hash cache, rasterized off the UI thread); theme tokens (dark + light); only changed blocks re-render while streaming; long answers virtualized.
 - **Deliverables**: `visual_renderer` + a gallery window (`aishot-desktop --gallery`) showing every component.
@@ -262,7 +262,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Deliverables**: overlay window + toolbar per the design guides.
 - **Acceptance**: hotkey to overlay <= 100 ms; multi-monitor and mixed DPI correct; denylisted windows blurred or the shot blocked per setting.
 
-### Phase 18. Answer popup and follow-ups
+### Phase 18. Answer popup and follow-ups (done, D25; macOS/Linux window move pending)
 - **Goal**: E1/E2, small fast answer window.
 - **Adaptive size and placement (E22)**:
   - **Size**: the window opens at the size in the layout hint (for example `s` about 360x200, `m` 480x360, `l` 640x480, `xl` 820x600 logical px, scaled for the monitor's DPI). It then grows smoothly to fit the real content as it streams, up to a cap of about 70% of the monitor's work area, after which the body scrolls. It never shrinks while text is still streaming, so the text doesn't jump.

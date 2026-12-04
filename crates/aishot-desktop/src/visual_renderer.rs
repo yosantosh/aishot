@@ -9,7 +9,9 @@
 //! - red: common mistakes and dangers
 //! - green: tips, success, the correct option
 
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     div, img, px, rgb, AnyElement, ElementId, Hsla, ImageSource, IntoElement as _,
@@ -29,6 +31,39 @@ pub fn markdown(id: impl Into<SharedString>, md: impl Into<SharedString>) -> Tex
     TextView::markdown(ElementId::Name(id.into()), md.into())
         .plugin(InlineMath)
         .plugin(BlockMath)
+        .code_block_actions(|code, _, _| {
+            let text = code.code().to_string();
+            let lang = code.lang().map(|l| l.to_string()).unwrap_or_default();
+            gpui_kit::component::h_flex()
+                .justify_between()
+                .items_center()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(SharedString::from(lang))
+                .child(
+                    gpui_kit::component::button::Button::new(SharedString::from(format!(
+                        "copy-code-{}",
+                        fxhash(&text)
+                    )))
+                    .ghost()
+                    .xsmall()
+                    .icon(gpui_kit::component::IconName::Copy)
+                    .label("Copy")
+                    .on_click(move |_, _, _| {
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            let _ = cb.set_text(text.clone());
+                        }
+                    }),
+                )
+        })
+}
+
+/// Stable short id for a code block's copy button.
+fn fxhash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 pub fn render_visual_response(id_prefix: &str, raw_text: &str, max_width_px: u32) -> AnyElement {

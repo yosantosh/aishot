@@ -490,7 +490,15 @@ impl WindowsWindow {
         );
 
         let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+            // AIShot patch: a resizable popup gets a resize frame (WS_THICKFRAME), so its
+            // edges and corners can be dragged like any window. The frame stays invisible:
+            // the client area covers it (WM_NCCALCSIZE), as for the main window.
+            let style = if params.is_resizable {
+                WS_THICKFRAME
+            } else {
+                WINDOW_STYLE(0x0)
+            };
+            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, style)
         } else {
             let mut dwstyle = WS_SYSMENU;
 

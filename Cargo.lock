@@ -301,6 +301,7 @@ dependencies = [
  "image",
  "latex-rust",
  "once_cell",
+ "raw-window-handle",
  "regex",
  "resvg 0.50.0",
  "serde",

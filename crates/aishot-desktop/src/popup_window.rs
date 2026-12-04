@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     actions, bounds, div, point, px, rgb, size, App, AppContext as _, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 
@@ -24,8 +24,8 @@ use crate::app_state::AppState;
 use gpui_kit::{ease_out_quint, Animation, AnimationExt as _};
 
 use crate::theme::{
-    Glass, GlassExt as _, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, MOTION_NORMAL,
-    TEXT_MUTED, TEXT_PRIMARY,
+    Glass, GlassExt as _, ACCENT_GREEN, ACCENT_RED, BG_CARD, MOTION_NORMAL, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use crate::visual_renderer::render_visual_response;
 
@@ -34,6 +34,92 @@ actions!(aishot_popup, [ClosePopup]);
 const POPUP_CONTEXT: &str = "AIShotPopup";
 pub const POPUP_WIDTH: f32 = 520.0;
 pub const POPUP_HEIGHT: f32 = 460.0;
+/// Size before the layout hint arrives: small, so a one-line answer never opens a big box.
+const START_SIZE: (f32, f32) = (420.0, 200.0);
+/// The title strip (logical px).
+const HEADER_HEIGHT: f32 = 38.0;
+/// Smallest window with content: the title strip and a line of answer.
+const CHROME_HEIGHT: f32 = HEADER_HEIGHT + 60.0;
+/// Pointer this close (logical px) to the top or bottom edge reveals the header buttons or
+/// the follow-up box.
+const REVEAL_ZONE: f32 = 56.0;
+/// Height of the window when minimized to its title strip.
+const COLLAPSED_HEIGHT: f32 = 40.0;
+
+/// Where the answer window goes and how it grows (plan E22): pure math in
+/// `aishot_core::layout`, applied here.
+#[derive(Clone)]
+struct Fit {
+    /// The doubt's rectangle in logical px, when known.
+    doubt: Option<aishot_core::layout::Rect>,
+    /// The doubt monitor's work area (minus taskbar) in logical px.
+    work: aishot_core::layout::Rect,
+    /// Logical-to-physical scale of that monitor, for moving the native window.
+    scale: f32,
+    adaptive: bool,
+    placement: Option<aishot_core::layout::Placement>,
+    /// The window moved once, when the layout hint arrived.
+    moved_for_hint: bool,
+    /// The user moved or resized the window: stop adapting.
+    user_took_over: bool,
+    /// When we last resized or moved it.
+    last_apply: Option<std::time::Instant>,
+    /// Maximized: the rectangle to go back to.
+    restore_rect: Option<aishot_core::layout::Rect>,
+    /// The one shrink-to-fit after streaming ended was done.
+    shrunk_at_end: bool,
+}
+
+impl Fit {
+    fn new(anchor: Option<(f32, f32)>, adaptive: bool) -> Self {
+        use aishot_core::layout::Rect;
+        // The monitor of the doubt, else of the mouse.
+        let cursor = aishot_platform::windows::cursor_position();
+        let probe = anchor
+            .map(|(x, y)| {
+                let s = cursor
+                    .and_then(|(cx, cy)| aishot_platform::windows::work_area_at(cx, cy))
+                    .map_or(1.0, |(_, s)| s);
+                ((x * s) as i32, (y * s) as i32)
+            })
+            .or(cursor)
+            .unwrap_or((0, 0));
+        let (work, scale) = match aishot_platform::windows::work_area_at(probe.0, probe.1) {
+            Some((b, s)) => (
+                Rect::from_physical(
+                    aishot_core::context::ScreenRect::new(b.x, b.y, b.width, b.height),
+                    s,
+                ),
+                s,
+            ),
+            None => (Rect::new(0.0, 0.0, 1366.0, 728.0), 1.0),
+        };
+        // The doubt: a small box around the anchor (the chip sits just past the selection's
+        // end; a region's anchor is its top-right corner).
+        let doubt = anchor.map(|(x, y)| Rect::new(x - 220.0, y - 6.0, 230.0, 34.0));
+        Self {
+            doubt,
+            work,
+            scale,
+            adaptive,
+            placement: None,
+            moved_for_hint: false,
+            user_took_over: false,
+            last_apply: None,
+            restore_rect: None,
+            shrunk_at_end: false,
+        }
+    }
+
+    fn with_placement(mut self, p: aishot_core::layout::Placement) -> Self {
+        self.placement = Some(p);
+        self
+    }
+
+    fn place(&self, size: (f32, f32)) -> aishot_core::layout::Placement {
+        aishot_core::layout::place_window(self.doubt, size, self.work)
+    }
+}
 
 pub fn register_bindings(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", ClosePopup, Some(POPUP_CONTEXT))]);
@@ -143,9 +229,26 @@ pub struct PopupWindow {
     on_open_history: Arc<dyn Fn(&mut App) + Send + Sync>,
     on_open_settings: Arc<dyn Fn(&mut App) + Send + Sync>,
     _subscriptions: Vec<Subscription>,
+    /// Size and placement; `None` until the window exists.
+    fit: Option<Fit>,
+    scroll: ScrollHandle,
+    /// The header buttons and the follow-up box show only while the pointer is near them
+    /// (or the follow-up box has focus or text, or the answer failed), so the answer stays
+    /// clean.
+    show_header: bool,
+    show_footer: bool,
+    /// The layout hint already applied.
+    last_hint: Option<aishot_core::layout::LayoutHint>,
+    /// Minimized to the title strip, and the size to restore.
+    collapsed: bool,
+    expanded_size: Option<(f32, f32)>,
+    /// The popup has been the active window at least once.
+    was_active: bool,
 }
 
 impl PopupWindow {
+    /// Open the answer window next to the doubt. `anchor` is a logical point on the doubt
+    /// (the chip, the end of a screenshot region), or `None` for the cursor's monitor.
     pub fn open(
         state: Arc<AppState>,
         launch: PopupLaunch,
@@ -154,13 +257,17 @@ impl PopupWindow {
         on_open_settings: Arc<dyn Fn(&mut App) + Send + Sync>,
         cx: &mut App,
     ) {
-        let origin = anchor
-            .map(|(x, y)| point(px((x + 14.0).max(16.0)), px((y + 14.0).max(16.0))))
-            .unwrap_or_else(|| point(px(180.0), px(120.0)));
+        let adaptive = state.adaptive_window();
+        let fit = Fit::new(anchor, adaptive);
+        let first = fit.place(if adaptive {
+            START_SIZE
+        } else {
+            (POPUP_WIDTH, POPUP_HEIGHT)
+        });
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds(
-                origin,
-                size(px(POPUP_WIDTH), px(POPUP_HEIGHT)),
+                point(px(first.rect.x), px(first.rect.y)),
+                size(px(first.rect.w), px(first.rect.h)),
             ))),
             titlebar: None,
             kind: WindowKind::PopUp,
@@ -173,7 +280,12 @@ impl PopupWindow {
         };
 
         let _ = gpui_kit::open_window(opts, cx, move |window, cx| {
-            cx.new(|cx| Self::new(state, launch, on_open_history, on_open_settings, window, cx))
+            cx.new(|cx| {
+                let mut view =
+                    Self::new(state, launch, on_open_history, on_open_settings, window, cx);
+                view.fit = Some(fit.with_placement(first));
+                view
+            })
         });
     }
 
@@ -197,6 +309,16 @@ impl PopupWindow {
             }
         });
         let focus_handle = cx.focus_handle();
+        // A click or tap on another window (the popup loses activation) folds it to its
+        // title strip, unless pinned. Only after it has been active once, so opening it
+        // behind another window never collapses it at once.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.was_active = true;
+            } else if this.was_active && !this.pinned && !this.collapsed && !this.turns.is_empty() {
+                this.toggle_collapsed(window, cx);
+            }
+        });
 
         let mut view = Self {
             state,
@@ -205,7 +327,8 @@ impl PopupWindow {
             turns: Vec::new(),
             streaming: false,
             status_line: "".into(),
-            pinned: true,
+            // Unpinned: a click outside folds the popup to its title strip; pinned, it stays.
+            pinned: false,
             images: Vec::new(),
             source_context: SourceContext::default(),
             cancel_tx: None,
@@ -213,7 +336,15 @@ impl PopupWindow {
             focus_handle,
             on_open_history,
             on_open_settings,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, activation],
+            fit: None,
+            scroll: ScrollHandle::new(),
+            show_header: false,
+            show_footer: false,
+            last_hint: None,
+            collapsed: false,
+            expanded_size: None,
+            was_active: false,
         };
 
         view.apply_launch(launch, cx);
@@ -350,6 +481,9 @@ impl PopupWindow {
         });
         self.streaming = true;
         self.status_line = "Thinking…".into();
+        if let Some(fit) = self.fit.as_mut() {
+            fit.shrunk_at_end = false;
+        }
         cx.notify();
 
         let (cancel_tx, cancel) = Cancel::pair();
@@ -466,6 +600,196 @@ impl PopupWindow {
         .detach();
     }
 
+    /// Adapt the window to the answer (plan E22), once per frame:
+    /// 1. when the layout hint arrives, move and size the window to it, once;
+    /// 2. while content grows, grow the window to fit (never shrink), away from the doubt,
+    ///    up to 70% of the work area; past that the body scrolls;
+    /// 3. once the user moves or resizes the window, stop.
+    fn fit_to_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.next_placement(window) {
+            if let Some(fit) = self.fit.as_mut() {
+                fit.placement = Some(next);
+                // Our own change: not the user resizing.
+                fit.last_apply = Some(std::time::Instant::now());
+            }
+            // Never resize or move during render: the OS answers with messages that re-enter
+            // the UI framework mid-frame. Apply after this frame.
+            cx.defer_in(window, move |this, window, _| {
+                this.apply_placement(window, next)
+            });
+        }
+    }
+
+    /// The placement the window should take now, or `None` to leave it.
+    fn next_placement(&mut self, window: &Window) -> Option<aishot_core::layout::Placement> {
+        if self.collapsed {
+            return None;
+        }
+        let latest = self
+            .turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "assistant")
+            .map(|t| t.content.clone())
+            .unwrap_or_default();
+        let overflow = f32::from(self.scroll.max_offset().y);
+        let streaming = self.streaming;
+        // Height the content needs: header + scrolled body content.
+        let content_height = px(HEADER_HEIGHT)
+            + self
+                .scroll
+                .bounds_for_item(0)
+                .map_or(px(0.0), |b| b.size.height);
+        let fit = self.fit.as_mut()?;
+        if !fit.adaptive || fit.user_took_over {
+            return None;
+        }
+        let placement = fit.placement?;
+        // The user resized it (a drag is caught in the header's mouse-down): stop adapting.
+        // Our own resize lands a frame or two later, so only check once it has settled.
+        let v = window.viewport_size();
+        let (ww, wh) = (f32::from(v.width), f32::from(v.height));
+        let settled = fit
+            .last_apply
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(400));
+        if settled
+            && fit.moved_for_hint
+            && ((ww - placement.rect.w).abs() > 6.0 || (wh - placement.rect.h).abs() > 6.0)
+        {
+            fit.user_took_over = true;
+            return None;
+        }
+
+        // 1. The hint: size and place once (the only move).
+        if let Some((h, _)) = aishot_core::layout::LayoutHint::parse_prefix(&latest) {
+            if !fit.moved_for_hint {
+                self.last_hint = Some(h);
+                fit.moved_for_hint = true;
+                return Some(fit.place(h.base_size()));
+            }
+        }
+
+        // 2. Grow to the content (never shrink), away from the doubt, up to the cap. The
+        // scroll overflow is exactly how much taller the content is than the view, so one
+        // step reaches the full height. At most ~15 resizes a second while text streams, and
+        // only for growth of at least 8 px, so the window never flickers.
+        let since = fit.last_apply.map_or(Duration::MAX, |t| t.elapsed());
+        if overflow >= 8.0 && since >= Duration::from_millis(66) {
+            let want_h = (placement.rect.h + overflow + 4.0).max(CHROME_HEIGHT);
+            let next =
+                aishot_core::layout::grow_window(placement, (placement.rect.w, want_h), fit.work);
+            if next.rect.h - placement.rect.h >= 1.0 || (next.rect.y - placement.rect.y).abs() > 1.0
+            {
+                return Some(next);
+            }
+        }
+        // 3. A short final answer in a big hinted window: once streaming ends, shrink once to
+        // fit (the only shrink; nothing is moving any more).
+        if !streaming && !fit.shrunk_at_end && fit.moved_for_hint && settled {
+            fit.shrunk_at_end = true;
+            let content_h = f32::from(content_height);
+            if content_h > 0.0 && content_h + 12.0 < placement.rect.h {
+                let h = (content_h + 12.0).max(aishot_core::layout::MIN_SIZE.1);
+                let mut next = placement;
+                if next.side == aishot_core::layout::Side::Above {
+                    next.rect.y += next.rect.h - h;
+                }
+                next.rect.h = h;
+                return Some(next);
+            }
+        }
+        None
+    }
+
+    /// Size the GPUI window and move its native window to `p`.
+    fn apply_placement(&mut self, window: &mut Window, p: aishot_core::layout::Placement) {
+        if let Some(fit) = self.fit.as_mut() {
+            fit.last_apply = Some(std::time::Instant::now());
+        }
+        let b = window.bounds();
+        let moved = (f32::from(b.origin.x) - p.rect.x).abs() > 0.5
+            || (f32::from(b.origin.y) - p.rect.y).abs() > 0.5;
+        window.resize(size(px(p.rect.w), px(p.rect.h)));
+        if moved {
+            if let Some(fit) = &self.fit {
+                let hwnd = native_handle(window);
+                let (x, y) = (
+                    (p.rect.x * fit.scale).round() as i32,
+                    (p.rect.y * fit.scale).round() as i32,
+                );
+                // GPUI has no move API: move the native window (physical pixels). From
+                // another thread, so Windows posts the move to the UI thread's queue instead
+                // of handling it now, while the UI framework is still mid-update.
+                let _ = std::thread::Builder::new()
+                    .name("aishot-move".into())
+                    .spawn(move || aishot_platform::windows::move_window(hwnd, x, y));
+            }
+        }
+    }
+
+    /// Minimize: fold the window to its title strip (the popup has no taskbar button, so an
+    /// OS minimize would leave nothing to click). Click it again, or the title, to restore.
+    fn toggle_collapsed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let v = window.viewport_size();
+        let (w, h) = if self.collapsed {
+            self.collapsed = false;
+            self.expanded_size.unwrap_or((POPUP_WIDTH, POPUP_HEIGHT))
+        } else {
+            self.collapsed = true;
+            // The full size to come back to (not the strip, if called twice).
+            self.expanded_size = Some((f32::from(v.width), f32::from(v.height)));
+            (f32::from(v.width).min(320.0), COLLAPSED_HEIGHT)
+        };
+        if let Some(fit) = self.fit.as_mut() {
+            // Our own size change, not the user resizing.
+            fit.last_apply = Some(std::time::Instant::now());
+            if let Some(p) = fit.placement.as_mut() {
+                p.rect.w = w;
+                p.rect.h = h;
+            }
+        }
+        // Resize after this update: this also runs from the OS's deactivate message, and a
+        // resize inside it would re-enter the UI framework.
+        cx.defer_in(window, move |_, window, _| window.resize(size(px(w), px(h))));
+        cx.notify();
+    }
+
+    /// Maximize: grow to the monitor's whole work area; press again to go back to the size
+    /// and place it had.
+    fn toggle_maximized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fit) = self.fit.as_mut() else {
+            return;
+        };
+        if self.collapsed {
+            self.collapsed = false;
+        }
+        let current = window.bounds();
+        let target = match fit.restore_rect.take() {
+            Some(r) => r,
+            None => {
+                fit.restore_rect = Some(aishot_core::layout::Rect::new(
+                    f32::from(current.origin.x),
+                    f32::from(current.origin.y),
+                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().height),
+                ));
+                fit.work
+            }
+        };
+        // The user chose a size: stop adapting.
+        fit.user_took_over = true;
+        fit.last_apply = Some(std::time::Instant::now());
+        let p = aishot_core::layout::Placement {
+            rect: target,
+            side: aishot_core::layout::Side::Center,
+        };
+        fit.placement = Some(p);
+        cx.defer_in(window, move |this, window, _| {
+            this.apply_placement(window, p)
+        });
+        cx.notify();
+    }
+
     fn cancel_turn(&mut self, cx: &mut Context<Self>) {
         if let Some(tx) = self.cancel_tx.take() {
             let _ = tx.send(true);
@@ -490,89 +814,140 @@ impl PopupWindow {
 }
 
 impl Render for PopupWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let prefs = self.state.prefs_snapshot();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_to_content(window, cx);
         let on_hist = Arc::clone(&self.on_open_history);
         let on_sett = Arc::clone(&self.on_open_settings);
+        // The follow-up box stays visible while typing, with text in it, before any answer
+        // (Quick Ask), or after an error; the header buttons while the pointer is near.
+        let typing = !self.followup.read(cx).value().trim().is_empty()
+            || gpui_kit::Focusable::focus_handle(self.followup.read(cx), cx).is_focused(window);
+        let failed = self.turns.last().is_some_and(|t| t.error.is_some());
+        let footer_shown = self.show_footer || typing || self.turns.is_empty() || failed;
+        let header_shown = self.show_header || self.turns.is_empty();
 
-        let header =
-            h_flex()
-                .id("popup-header")
-                .px_3()
-                .py_2()
-                .gap_2()
-                .justify_between()
-                .border_b_1()
-                .border_color(Glass::Window.border())
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.start_window_move();
-                })
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .min_w_0()
-                        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(
-                            if self.streaming {
-                                ACCENT_GREEN
-                            } else {
-                                ACCENT_BLUE
-                            },
-                        )))
-                        .child(
+        // macOS-style traffic lights, top left: close (red), minimize (yellow), maximize
+        // (green). They are always there (window controls must never hide); their symbols
+        // appear when the pointer is over the group, as on a Mac.
+        let lights = h_flex()
+            .id("traffic-lights")
+            .group("traffic-lights")
+            .flex_none()
+            .gap(px(7.0))
+            .items_center()
+            .child(
+                traffic_light("tl-close", 0xff5f57, "×")
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+            .child(
+                traffic_light("tl-min", 0xfebc2e, "−")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_collapsed(window, cx))),
+            )
+            .child(
+                traffic_light("tl-max", 0x28c840, "+")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_maximized(window, cx))),
+            );
+
+        let header = h_flex()
+            .id("popup-header")
+            .h(px(38.0))
+            .px_3()
+            .gap_2p5()
+            .items_center()
+            .border_b_1()
+            .border_color(if header_shown {
+                Glass::Window.border()
+            } else {
+                gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
+            })
+            .child(lights)
+            .child(
+                // The title is the OS drag area (mouse and touchpad).
+                h_flex()
+                    .id("popup-drag")
+                    .flex_1()
+                    .h_full()
+                    // Folded, the strip is a click target to restore; else the drag area.
+                    .when(!self.collapsed, |el| {
+                        el.window_control_area(gpui_kit::WindowControlArea::Drag)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if this.collapsed {
+                                this.toggle_collapsed(window, cx);
+                                return;
+                            }
+                            // Moved by the user: it is theirs now, stop adapting.
+                            if let Some(fit) = this.fit.as_mut() {
+                                fit.user_took_over = true;
+                            }
+                        }),
+                    )
+                    .gap_2()
+                    .items_center()
+                    .min_w_0()
+                    .when(self.streaming, |el| {
+                        el.child(
                             div()
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .truncate()
-                                .child(self.badge.clone()),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("copy-ans")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Copy)
-                                .tooltip("Copy latest answer")
-                                .on_click(cx.listener(|this, _, _, _| this.copy_latest_answer())),
+                                .flex_none()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(rgb(ACCENT_GREEN)),
                         )
-                        .child(
-                            Button::new("pin-btn")
-                                .ghost()
-                                .xsmall()
-                                .selected(self.pinned)
-                                .label(if self.pinned { "Pinned" } else { "Pin" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pinned = !this.pinned;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("hist-btn")
-                                .ghost()
-                                .xsmall()
-                                .label("History")
-                                .on_click(move |_, _, cx| on_hist(cx)),
-                        )
-                        .child(
-                            Button::new("sett-btn")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Settings)
-                                .tooltip("Settings")
-                                .on_click(move |_, _, cx| on_sett(cx)),
-                        )
-                        .child(
-                            Button::new("close-btn")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .on_click(|_, window, _| window.remove_window()),
-                        ),
-                );
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .truncate()
+                            .child(self.badge.clone()),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_0p5()
+                    .flex_none()
+                    // Hidden but in place: the title never shifts when they appear.
+                    .when(!header_shown || self.collapsed, |el| el.invisible())
+                    .child(
+                        Button::new("copy-ans")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .tooltip("Copy answer")
+                            .on_click(cx.listener(|this, _, _, _| this.copy_latest_answer())),
+                    )
+                    .child(
+                        Button::new("pin-btn")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.pinned)
+                            .label(if self.pinned { "Pinned" } else { "Pin" })
+                            .tooltip("Pinned: stays open when you click elsewhere")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pinned = !this.pinned;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("hist-btn")
+                            .ghost()
+                            .xsmall()
+                            .label("History")
+                            .on_click(move |_, _, cx| on_hist(cx)),
+                    )
+                    .child(
+                        Button::new("sett-btn")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Settings)
+                            .tooltip("Settings")
+                            .on_click(move |_, _, cx| on_sett(cx)),
+                    ),
+            );
 
         let mut body = v_flex().gap_3().p_3().w_full();
         if self.turns.is_empty() {
@@ -643,76 +1018,161 @@ impl Render for PopupWindow {
             );
         }
 
-        let footer = v_flex()
-            .gap_1p5()
-            .p_2p5()
-            .border_t_1()
+        // The follow-up box: one small pill, the input plus an icon button (send, or stop
+        // while answering).
+        let send_or_stop = if self.streaming {
+            Button::new("stop-turn")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Close)
+                .tooltip("Stop")
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx)))
+        } else {
+            Button::new("send-turn")
+                .ghost()
+                .xsmall()
+                .icon(IconName::ArrowUp)
+                .tooltip("Send (Enter)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let text = this.followup.read(cx).value().trim().to_string();
+                    if !text.is_empty() {
+                        this.followup
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        this.send_followup(text, cx);
+                    }
+                }))
+        };
+        let footer = h_flex()
+            .id("followup-pill")
+            .items_center()
+            .gap_1()
+            .pl_2p5()
+            .pr_1()
+            .h(px(34.0))
+            .rounded_full()
+            .bg(gpui_kit::hsla(0.0, 0.0, 0.06, 0.92))
+            .border_1()
             .border_color(Glass::Window.border())
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.followup)))
-                    .child(if self.streaming {
-                        Button::new("stop-turn")
-                            .danger()
-                            .small()
-                            .label("Stop")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx)))
-                    } else {
-                        Button::new("send-turn")
-                            .primary()
-                            .small()
-                            .label("Send")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let text = this.followup.read(cx).value().trim().to_string();
-                                if !text.is_empty() {
-                                    this.followup
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    this.send_followup(text, cx);
-                                }
-                            }))
-                    }),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.followup)
+                        .appearance(false)
+                        .bordered(false)
+                        .xsmall(),
+                ),
             )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(SharedString::from(format!(
-                        "{}{}",
-                        prefs.active_provider,
-                        if prefs.active_model.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {}", prefs.active_model)
-                        }
-                    )))
-                    .child("Esc to close"),
-            );
+            .child(send_or_stop);
+
+        // The pill floats over the bottom of the answer, so hiding it gives the answer the
+        // whole window; the body keeps room below its last line to scroll past it.
+        let footer_layer = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .px_2p5()
+            .pb_2()
+            .when(!footer_shown, |el| el.invisible())
+            .child(footer);
 
         v_flex()
             .size_full()
             .glass(Glass::Window)
             .text_color(rgb(TEXT_PRIMARY))
             .overflow_hidden()
+            .id("popup-root")
             .key_context(POPUP_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(|_: &ClosePopup, window, _| window.remove_window())
-            .child(header)
-            .child(
-                div()
-                    .id("popup-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(body),
+            // Reveal the header buttons and the follow-up box when the pointer comes near.
+            .on_mouse_move(
+                cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, window, cx| {
+                    let y = f32::from(ev.position.y);
+                    let h = f32::from(window.viewport_size().height);
+                    let header = y <= REVEAL_ZONE;
+                    let footer = y >= h - REVEAL_ZONE - 40.0;
+                    if header != this.show_header || footer != this.show_footer {
+                        this.show_header = header;
+                        this.show_footer = footer;
+                        cx.notify();
+                    }
+                }),
             )
-            .child(footer)
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if !*inside && (this.show_header || this.show_footer) {
+                    this.show_header = false;
+                    this.show_footer = false;
+                    cx.notify();
+                }
+            }))
+            .relative()
+            .child(header)
+            // Minimized: the title strip only. No answer and no chat box, so the strip never
+            // turns into a squeezed copy of the chat box.
+            .when(!self.collapsed, |el| {
+                el.child(
+                    div()
+                        .id("popup-scroll")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(body.pb(px(if footer_shown { 52.0 } else { 8.0 }))),
+                )
+                .child(footer_layer)
+            })
             .with_animation(
                 "popup-enter",
                 Animation::new(MOTION_NORMAL).with_easing(ease_out_quint()),
                 |el, t| el.opacity(t),
             )
     }
+}
+
+/// One macOS-style traffic light: a 12 px colored dot whose symbol shows while the pointer is
+/// over the group.
+fn traffic_light(
+    id: &'static str,
+    color: u32,
+    symbol: &'static str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(12.0))
+        .h(px(12.0))
+        .rounded_full()
+        .bg(rgb(color))
+        .border_1()
+        .border_color(gpui_kit::hsla(0.0, 0.0, 0.0, 0.18))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(
+            div()
+                .text_size(px(10.0))
+                .line_height(px(10.0))
+                .font_weight(gpui_kit::FontWeight::BOLD)
+                .text_color(gpui_kit::hsla(0.0, 0.0, 0.0, 0.55))
+                .invisible()
+                .group_hover("traffic-lights", |s| s.visible())
+                .child(symbol),
+        )
+}
+
+/// The native window handle (HWND on Windows), or 0.
+fn native_handle(window: &Window) -> isize {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(RawWindowHandle::Win32(h)) =
+            HasWindowHandle::window_handle(window).map(|h| h.as_raw())
+        {
+            return h.hwnd.get();
+        }
+    }
+    let _ = window;
+    0
 }
 
 fn context_badge(ctx: &SourceContext, has_image: bool) -> String {

@@ -198,10 +198,19 @@ impl WindowsWindowInner {
                 )?);
             }
         }
-        if let Some(mut callback) = self.state.callbacks.moved.take() {
-            callback();
-            self.state.callbacks.moved.set(Some(callback));
-        }
+        // AIShot patch: a move can arrive while the app is mid-update (a drag started from a
+        // mouse handler runs the OS move loop inside that handler, and `SetWindowPos` sends
+        // WM_MOVE synchronously); the callback then can't borrow the app and the move is
+        // lost. Run it on the foreground executor, after the current update, instead.
+        let this = self.clone();
+        self.executor
+            .spawn(async move {
+                if let Some(mut callback) = this.state.callbacks.moved.take() {
+                    callback();
+                    this.state.callbacks.moved.set(Some(callback));
+                }
+            })
+            .detach();
         Some(0)
     }
 

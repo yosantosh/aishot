@@ -59,6 +59,104 @@ pub fn list_windows() -> Vec<WindowInfo> {
     }
 }
 
+/// Work area (the monitor minus the taskbar) of the monitor containing a physical point, in
+/// physical pixels, with that monitor's scale factor. `None` where the OS can't tell.
+pub fn work_area_at(px: i32, py: i32) -> Option<(WindowBounds, f32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        // SAFETY: plain Win32 queries with stack-owned structs.
+        unsafe {
+            let mon = MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTONEAREST);
+            if mon.is_null() {
+                return None;
+            }
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                rcMonitor: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rcWork: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                dwFlags: 0,
+            };
+            if GetMonitorInfoW(mon, &mut info) == 0 {
+                return None;
+            }
+            let r = info.rcWork;
+            let scale = crate::screen::monitor_info_at_point(px, py)
+                .map(|m| m.scale())
+                .unwrap_or(1.0);
+            Some((
+                WindowBounds {
+                    x: r.left,
+                    y: r.top,
+                    width: r.right - r.left,
+                    height: r.bottom - r.top,
+                },
+                scale,
+            ))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // The monitor's full bounds (macOS/Linux work areas come in a later phase).
+        let m = crate::screen::monitor_info_at_point(px, py)?;
+        Some((
+            WindowBounds {
+                x: m.x,
+                y: m.y,
+                width: m.width as i32,
+                height: m.height as i32,
+            },
+            m.scale(),
+        ))
+    }
+}
+
+/// Move a top-level window (by native handle) to a physical position without resizing it or
+/// changing its focus or z-order. Windows only; elsewhere a no-op returning `false`.
+pub fn move_window(hwnd: isize, x: i32, y: i32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        if hwnd == 0 {
+            return false;
+        }
+        // SAFETY: repositions a window this process owns; flags keep size, focus, z-order.
+        // Async: the move message is posted, not sent, so it never re-enters the UI
+        // framework while it is in the middle of a frame.
+        unsafe {
+            SetWindowPos(
+                hwnd as _,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            ) != 0
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (hwnd, x, y);
+        false
+    }
+}
+
 /// Mouse position in physical virtual-desktop pixels.
 pub fn cursor_position() -> Option<(i32, i32)> {
     #[cfg(target_os = "windows")]

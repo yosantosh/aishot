@@ -17,6 +17,8 @@ aishot-context = { path = "../aishot-context" }
 aishot-platform = { path = "../aishot-platform" }
 gpui-kit.workspace = true
 resvg.workspace = true
+# The popup's native window handle, to place it next to the doubt (GPUI has no move API).
+raw-window-handle = "0.6"
 # LaTeX math typeset with real math glyphs (pure Rust, STIX Two Math embedded).
 latex-rust.workspace = true
 smallvec.workspace = true

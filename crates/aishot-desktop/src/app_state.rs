@@ -32,6 +32,8 @@ pub struct AppState {
     pub selection: Mutex<aishot_core::config::SelectionSettings>,
     /// Open-windows block on/off and app category overrides.
     pub context_settings: Mutex<aishot_core::config::ContextSettings>,
+    /// The answer window sizes itself to the answer (plan E22); off means a fixed size.
+    adaptive_window: bool,
     /// True while the capture overlay is open, so the selection watcher ignores its drags.
     pub capture_active: Arc<AtomicBool>,
     /// When the overlay last closed. The release that finished an overlay drag reaches the
@@ -88,6 +90,7 @@ impl AppState {
             })),
             selection: Mutex::new(config.selection.clone()),
             context_settings: Mutex::new(config.context.clone()),
+            adaptive_window: config.output.adaptive_window,
             capture_active: Arc::new(AtomicBool::new(false)),
             capture_closed_at: Mutex::new(None),
             cached_providers: Arc::new(Mutex::new(Vec::new())),
@@ -182,6 +185,10 @@ impl AppState {
         if let Err(e) = config.save(&path) {
             tracing::warn!("couldn't save selection settings: {e}");
         }
+    }
+
+    pub fn adaptive_window(&self) -> bool {
+        self.adaptive_window
     }
 
     pub fn context_settings_snapshot(&self) -> aishot_core::config::ContextSettings {

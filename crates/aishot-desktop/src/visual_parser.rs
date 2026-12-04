@@ -318,42 +318,57 @@ fn find_ci(hay: &str, needle: &str) -> Option<usize> {
 }
 
 /// The earliest known opening tag in `rest` that is outside a code fence or span:
-/// (offset, kind, tag name).
+/// (offset, kind, tag name). One forward pass: code state is tracked as it goes, so a long
+/// answer costs linear time, not a rescan per tag.
 fn find_next_open_tag(rest: &str) -> Option<(usize, TagKind, &'static str)> {
-    let mut best: Option<(usize, TagKind, &'static str)> = None;
+    let b = rest.as_bytes();
+    let mut i = 0;
+    let mut in_fence = false;
+    let mut in_span = false;
+    let mut line_start = true;
+    while i < b.len() {
+        let c = b[i];
+        if line_start && rest[i..].trim_start_matches([' ', '\t']).starts_with("```") {
+            in_fence = !in_fence;
+            in_span = false;
+            // Skip to the end of the fence line.
+            i += rest[i..].find('\n')? + 1;
+            line_start = true;
+            continue;
+        }
+        line_start = c == b'\n';
+        if c == b'\n' {
+            in_span = false;
+        } else if c == b'`' && !in_fence {
+            in_span = !in_span;
+        } else if c == b'<' && !in_fence && !in_span {
+            if let Some((kind, name)) = tag_at(&rest[i + 1..]) {
+                return Some((i, kind, name));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The known tag whose name starts `s` (just after `<`), followed by `>`, `/`, whitespace, or
+/// the end of the text (still streaming).
+fn tag_at(s: &str) -> Option<(TagKind, &'static str)> {
     for kind in ALL_TAGS {
         for &name in kind.names() {
-            let prefix = format!("<{name}");
-            let mut from = 0;
-            while let Some(rel) = find_ci(&rest[from..], &prefix) {
-                let idx = from + rel;
-                let after = rest[idx + prefix.len()..].chars().next();
-                let tag_like = matches!(after, Some('>' | ' ' | '\t' | '\n' | '\r' | '/') | None);
-                if tag_like && !inside_code(rest, idx) {
-                    if best.is_none_or(|(b, _, _)| idx < b) {
-                        best = Some((idx, kind, name));
-                    }
-                    break;
-                }
-                from = idx + prefix.len();
+            let Some(head) = s.get(..name.len()) else {
+                continue;
+            };
+            if !head.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let after = s[name.len()..].chars().next();
+            if matches!(after, Some('>' | ' ' | '\t' | '\n' | '\r' | '/') | None) {
+                return Some((kind, name));
             }
         }
     }
-    best
-}
-
-/// `idx` is inside a ``` fence or a `code span` (tags there are shown, not interpreted).
-fn inside_code(s: &str, idx: usize) -> bool {
-    let before = &s[..idx];
-    let fences = before
-        .lines()
-        .filter(|l| l.trim_start().starts_with("```"))
-        .count();
-    if fences % 2 == 1 {
-        return true;
-    }
-    let line = before.rsplit('\n').next().unwrap_or("");
-    line.matches('`').count() % 2 == 1
+    None
 }
 
 /// Parse complete or mid-stream model output into ordered visual blocks.
@@ -707,6 +722,22 @@ where $m$ is mass and $v$ is speed.</formula>
         // Before that, the streaming answer shows what it has so far.
         let part = parse_visual_blocks(&full[..10]);
         assert_eq!(part, vec![VisualBlock::Answer("Ye".into())]);
+    }
+
+    /// Plan Phase 16 budget: a 5,000-token answer parses well under the 16 ms frame budget.
+    #[test]
+    fn parsing_a_long_answer_is_fast() {
+        let unit = "<steps>\n1. Write $E = mc^2$ and **bold** text.\n2. Next\n</steps>\nSome prose with $x^2$ and a [link](https://example.com).\n\n<callout type=\"tip\">Tip text</callout>\n";
+        let big = unit.repeat(20_000 / unit.len() * 4); // about 20,000 chars = 5,000 tokens
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(parse_visual_blocks(&big));
+        }
+        let per = t.elapsed() / 10;
+        // About 25 ms in a debug build and under 3 ms in release (measured); the release
+        // figure is what users see.
+        let limit = if cfg!(debug_assertions) { 80 } else { 16 };
+        assert!(per < std::time::Duration::from_millis(limit), "{per:?}");
     }
 
     #[test]
