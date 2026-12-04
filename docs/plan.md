@@ -225,7 +225,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Deliverables**: `WindowLister`, `AppClassifier`, adapters.
 - **Acceptance**: window list never includes denylisted titles; classifier tests.
 
-### Phase 14. Context planner, budget, and prompt builder
+### Phase 14. Context planner, budget, and prompt builder (done, D24; user profile and memory moved to Phase 19)
 - **Goal**: solve E7 (which context to send) and E10 (keep it short), E2 (infer intent).
 - **Scope**:
   - Per-category **recipes** deciding which sources to request, e.g. Mail: selection > current message > thread history > window list. PDF: selection > current page > neighbor pages > file name/ToC > window list. Browser: selection > surrounding section > page summary > tab titles. Region shot: crop > full screenshot > a11y text under region > window list.
@@ -243,7 +243,7 @@ Each phase: **Goal / Scope / Deliverables / Acceptance**. One phase = one focuse
 - **Deliverables**: `ContextPlanner`, recipes as data (TOML) so they can be tuned without code; "what was sent" view data for the popup.
 - **Acceptance**: golden tests per category (input sources to expected bundle); budget never exceeded; redaction applied.
 
-### Phase 15. Visual markup language and streaming parser
+### Phase 15. Visual markup language and streaming parser (done, D24; real math rendering added)
 - **Goal**: E13, the contract between LLM and renderer.
 - **Scope**: spec `docs/visual-markup.md` for 3 styles: **Simple** (plain Markdown), **Beautiful** (tags + colors + diagrams), **Easy to understand** (steps, analogies, small diagrams). Tag whitelist, attributes, nesting rules. Incremental parser in `aishot-visual` that turns partial streamed text into a stable block tree (finished blocks never re-parse); graceful handling of malformed/unclosed tags (fallback to text). Prompt section that teaches the markup with short examples.
   - **Layout hint (E22)**: the answer's first token is a tiny tag such as `<layout size="s|m|l|xl" shape="compact|wide|tall"/>`. The model picks it from what it is about to write (a one-line definition = `s compact`, a table or comparison = `l wide`, steps or a long explanation = `m tall`, a diagram = `l wide`). The parser reads it before any content, so the window can size itself before text arrives. A missing or invalid hint falls back to `m`. It costs about 10 output tokens.

@@ -62,6 +62,7 @@ pub fn assemble_a11y_context(
         text: window,
         has_window_image: false,
         session: String::new(),
+        intent_hint: String::new(),
     })
 }
 

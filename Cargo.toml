@@ -48,6 +48,7 @@ uiautomation = "0.25"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 gpui-kit = "0.12"
 resvg = "0.50"
+latex-rust = "3.0"
 smallvec = "1"
 tray-icon = "0.27"
 

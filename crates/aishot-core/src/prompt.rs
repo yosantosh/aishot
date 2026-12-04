@@ -37,19 +37,35 @@ const HTML_TOOLKIT: &str = r#"HTML toolkit (the popup already styles these; dark
   with high-contrast colors (#6ea8fe, #57e389, #f9f06b, #ff7b72, #eef1f7) and labels >= 12px. Never put SVG/HTML inside code blocks unless the user asks for source code.
 - Small inline style="" tweaks are fine; keep the page compact (popup is ~520px wide)."#;
 
-const MARKDOWN_TOOLKIT: &str = "Markdown toolkit: short paragraphs, bullets, **bold** key terms, tables only when comparing, fenced code blocks for code.";
+const MARKDOWN_TOOLKIT: &str = "Markdown toolkit: short paragraphs, bullets, **bold** key terms, tables only when comparing, fenced code blocks for code. Math in LaTeX: $...$ inline, $$...$$ display (never in code blocks, never as plain text like sqrt(x)).";
 
-const GPUI_VISUAL_TOOLKIT: &str = r#"GPUI visual toolkit (native dark cards & inline SVG, NO <html>/<div>/CSS):
-- Use clean Markdown for normal prose, bullets, tables, and fenced ```lang code blocks.
-- When structure or visual emphasis helps understanding, wrap sections in these exact semantic tags:
-  - <answer>Key direct answer (shown in an accented highlight banner).</answer>
-  - <compare> with 2-3 inner <card title="Option A" tone="blue|green|amber|red">...</card> blocks for side-by-side comparisons.
-  - <card title="Heading" tone="blue|green|amber|red">Grouped facts or formula breakdown.</card>
-  - <callout type="tip|warn|info">Short tip, caveat, or key takeaway.</callout>
-  - <steps>Numbered step-by-step sequence (1. ..., 2. ...).</steps>
-  - <badge tone="blue|green|amber|red">short tag</badge>
-- Diagrams: emit standalone inline <svg viewBox="0 0 640 320">...</svg> (dark background #13151b, high-contrast strokes/text #6ea8fe, #57e389, #f9f06b, #ff7b72, #eef1f7, font-size >= 13; never use <foreignObject> or <script>, and never put SVG inside code fences unless asked for code).
-- Never emit raw <html>, <head>, <body>, <style>, <script>, or <div class="..."> tags."#;
+/// The AIShot visual markup (`docs/visual-markup.md`), taught with short examples.
+const GPUI_VISUAL_TOOLKIT: &str = r#"AIShot visual markup (rendered natively: dark cards, real math, diagrams; NO HTML/CSS):
+- Start with a layout hint so the window can size itself: <layout size="s|m|l|xl" shape="compact|wide|tall"/>
+  (one-line definition: s compact; comparison or table: l wide; steps or long explanation: m tall; diagram: l wide).
+- Plain Markdown for prose, **bold** key terms, bullets, tables, and ```lang code blocks.
+- MATH: always LaTeX. Inline $...$ (e.g. $v = \sqrt{2gh}$), display $$...$$ on its own lines. Never put math in code
+  blocks or backticks, never write it as plain text like "sqrt(2gh)" or "x^2"; use \frac, \sqrt, ^{}, _{}, \int, \sum,
+  \alpha, \vec{F}, \begin{cases}, \begin{pmatrix} as needed. Prices stay plain: "$5".
+- Semantic blocks, used only when they make the answer clearer; each has a fixed meaning and color:
+  <answer>The direct answer in one or two lines.</answer>              (blue banner, put it first)
+  <definition term="Momentum">What it means, simply.</definition>     (blue)
+  <formula title="Kinetic energy"><tex>E_k = \frac{1}{2}mv^2</tex> where $m$ is mass and $v$ is speed.</formula>  (purple)
+  <steps>1. First step
+  2. Next step
+  3. Result</steps>                                                    (numbered; the last step is the result)
+  <example title="Everyday">A worked example or analogy.</example>     (teal)
+  <keypoints>- takeaway one
+  - takeaway two</keypoints>                                           (amber)
+  <mistake>A common mistake and how to avoid it.</mistake>             (red)
+  <callout type="tip|warn|info">A short tip or caveat.</callout>
+  <compare><card title="Option A" tone="green">...</card><card title="Option B" tone="amber">...</card></compare>
+  <card title="Heading" tone="blue|green|amber|red|purple|teal">Grouped facts.</card>
+  <quiz><q>A quick check question?</q><a>Its answer</a></quiz>        (for study questions only)
+  Inline: <badge>O(n)</badge> for short tags, <hl>phrase</hl> to highlight the one phrase that matters.
+- Diagrams: a standalone <svg viewBox="0 0 640 320">...</svg> (dark background #13151b, strokes/text #6ea8fe, #57e389,
+  #f9f06b, #ff7b72, #eef1f7, font-size >= 13; no <foreignObject>, <script>, <image>, or external links; never inside code fences).
+- Keep it light: a one-line answer is just <answer>...</answer>. Never emit <html>, <body>, <style>, <script>, or <div>."#;
 
 const FAST_RULES: &str = "Answer rules:
 - Put the direct answer first. Stay under ~120 words of prose unless the task genuinely needs more (multi-step solution, code fix); diagrams do not count toward this.
@@ -90,9 +106,7 @@ Use an inline SVG diagram whenever a visual, geometry, graph, flow, or compariso
 {MARKDOWN_TOOLKIT}"
         ),
         RenderFormat::GpuiVisual => format!(
-            "Output format: choose plain Markdown for simple answers (definitions, short explanations, code fixes), OR combine Markdown with the GPUI visual toolkit below when cards, side-by-side comparisons, callouts, step timelines, or inline SVG diagrams make the explanation much clearer.
-
-{MARKDOWN_TOOLKIT}
+            "Output format: Markdown with the AIShot visual markup below. Simple answers stay simple (a layout hint and an <answer>, maybe a line or two); use the semantic blocks when they make the explanation easier to follow (a formula, steps, an example, a comparison, a diagram).
 
 {GPUI_VISUAL_TOOLKIT}"
         ),
@@ -114,6 +128,20 @@ pub struct SourceContext {
     /// What else the user has open: windows by category and browser tabs (Phase 13). Short,
     /// lowest priority; empty when the setting is off.
     pub session: String,
+    /// Likely intents for this kind of source, set by the planner (Phase 14).
+    pub intent_hint: String,
+}
+
+/// Intent and tone guidance after the context, before the task.
+fn push_guidance(lines: &mut Vec<String>, ctx: &SourceContext) {
+    if !ctx.intent_hint.is_empty() {
+        lines.push(String::new());
+        lines.push(format!(
+            "Work out what the user most likely wants before answering. {}",
+            ctx.intent_hint
+        ));
+    }
+    lines.push(crate::planner::TONE_HINT.into());
 }
 
 /// How the session block is introduced to the model.
@@ -224,6 +252,7 @@ pub fn selection_prompt(selected: &str, ctx: &SourceContext, opts: &PromptOption
         lines.push(data_block("document context", &ctx.text));
     }
     push_session(&mut lines, &ctx.session);
+    push_guidance(&mut lines, ctx);
     push_memory(&mut lines, opts.memory);
     lines.push(String::new());
     lines.push("Task:".into());
@@ -307,6 +336,9 @@ pub fn quick_prompt(
     if !opts.memory.trim().is_empty() {
         parts.push(data_block("saved user memory", opts.memory.trim()));
     }
+    if first_turn && !ctx.intent_hint.is_empty() {
+        parts.push(ctx.intent_hint.clone());
+    }
     // The question is typed by the user, so it is an instruction, not data; secrets are still
     // removed in case they pasted one.
     parts.push(format!(
@@ -364,6 +396,7 @@ pub fn screenshot_prompt(
         ));
     }
     push_session(&mut lines, &ctx.session);
+    push_guidance(&mut lines, ctx);
     push_memory(&mut lines, opts.memory);
     lines.push(String::new());
     lines.push("Task:".into());
@@ -509,6 +542,24 @@ mod tests {
         assert!(
             !q2.contains("source=\"recent context\"") && q2.contains("given in the first turn")
         );
+    }
+
+    #[test]
+    fn intent_and_tone_guidance_and_math_rules() {
+        let ctx = SourceContext {
+            text: "body".into(),
+            intent_hint: crate::planner::Recipe::Code.intent_hint().into(),
+            ..Default::default()
+        };
+        let p = selection_prompt("fn main()", &ctx, &PromptOptions::default());
+        assert!(p.contains("find the bug"));
+        assert!(p.contains(crate::planner::TONE_HINT));
+        let v = PromptOptions {
+            format: RenderFormat::GpuiVisual,
+            ..Default::default()
+        };
+        let p = selection_prompt("x", &ctx, &v);
+        assert!(p.contains("<layout size=") && p.contains("<formula") && p.contains("$$...$$"));
     }
 
     #[test]

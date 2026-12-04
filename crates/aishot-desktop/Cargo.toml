@@ -17,6 +17,8 @@ aishot-context = { path = "../aishot-context" }
 aishot-platform = { path = "../aishot-platform" }
 gpui-kit.workspace = true
 resvg.workspace = true
+# LaTeX math typeset with real math glyphs (pure Rust, STIX Two Math embedded).
+latex-rust.workspace = true
 smallvec.workspace = true
 image.workspace = true
 tokio.workspace = true

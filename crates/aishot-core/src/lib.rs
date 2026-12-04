@@ -22,6 +22,7 @@ pub mod layout;
 pub mod local;
 pub mod logging;
 pub mod models;
+pub mod planner;
 pub mod process;
 pub mod prompt;
 pub mod providers;

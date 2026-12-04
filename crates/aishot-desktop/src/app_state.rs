@@ -207,28 +207,44 @@ impl AppState {
     /// Resolve the context with `resolve` while the open-windows block (other windows, browser
     /// tabs) is read on another thread when the setting is on, so it adds no time to the ask.
     /// Call off the UI thread.
+    ///
+    /// Then the planner (Phase 14) fits everything to the Fast or Accurate budget around
+    /// `selected` and adds the intent guidance for this kind of source.
     pub fn resolve_with_session(
         &self,
         win: Option<&aishot_platform::windows::WindowInfo>,
+        selected: &str,
+        screenshot: bool,
         resolve: impl FnOnce() -> aishot_core::prompt::SourceContext,
     ) -> aishot_core::prompt::SourceContext {
         let s = self.context_settings_snapshot();
-        if !s.include_open_windows {
-            return resolve();
-        }
-        let blank = aishot_core::prompt::SourceContext::default();
-        std::thread::scope(|scope| {
-            let session = scope.spawn(|| {
-                self.context
-                    .with_session(blank, win, &s.app_categories)
-                    .session
-            });
-            let mut ctx = resolve();
-            if ctx.window_title != aishot_core::security::denylist::PROTECTED_TITLE {
-                ctx.session = session.join().unwrap_or_default();
-            }
-            ctx
-        })
+        let mut ctx = if !s.include_open_windows {
+            resolve()
+        } else {
+            let blank = aishot_core::prompt::SourceContext::default();
+            std::thread::scope(|scope| {
+                let session = scope.spawn(|| {
+                    self.context
+                        .with_session(blank, win, &s.app_categories)
+                        .session
+                });
+                let mut ctx = resolve();
+                if ctx.window_title != aishot_core::security::denylist::PROTECTED_TITLE {
+                    ctx.session = session.join().unwrap_or_default();
+                }
+                ctx
+            })
+        };
+        let plan = aishot_core::planner::plan(&mut ctx, selected, s.profile, screenshot);
+        ctx.intent_hint = plan.recipe.intent_hint().to_string();
+        tracing::debug!(
+            recipe = ?plan.recipe,
+            main = plan.main_tokens,
+            session = plan.session_tokens,
+            cut = plan.main_cut,
+            "context plan"
+        );
+        ctx
     }
 
     /// Make `provider_id` active with `model_id`. The model always belongs to this provider: an

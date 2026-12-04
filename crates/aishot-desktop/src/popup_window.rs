@@ -58,7 +58,61 @@ pub enum PopupLaunch {
     ReopenSession {
         session_id: String,
     },
+    /// A finished answer shown as is (`aishot-desktop --gallery`: every block and math).
+    Static {
+        title: String,
+        answer: String,
+    },
 }
+
+/// A sample answer using every visual block and real math, for `--gallery`.
+pub const GALLERY_ANSWER: &str = r#"<layout size="l" shape="tall"/>
+<answer>The ball hits the ground at $v = \sqrt{2gh} \approx 14\,\text{m/s}$ from $h = 10\,\text{m}$.</answer>
+
+<definition term="Kinetic energy">The energy an object has because it moves: $E_k = \tfrac{1}{2}mv^2$.</definition>
+
+<formula title="Energy conservation"><tex>mgh = \frac{1}{2}mv^2 \;\Rightarrow\; v = \sqrt{2gh}</tex>
+where $g \approx 9.8\,\text{m/s}^2$ and $h$ is the drop height. The mass $m$ cancels.</formula>
+
+<steps>
+1. Potential energy at the top: $E_p = mgh$.
+2. All of it becomes kinetic energy: $mgh = \frac{1}{2}mv^2$.
+3. Solve: $v = \sqrt{2 \cdot 9.8 \cdot 10} \approx 14\,\text{m/s}$.
+</steps>
+
+Some more math: the roots of $ax^2 + bx + c = 0$ are
+
+$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$
+
+and $\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}$, $\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}$, $\vec{F} = m\vec{a}$, $\alpha + \beta = \gamma$.
+
+<example title="Everyday">A phone dropped from a table ($h \approx 0.8\,\text{m}$) lands at about $4\,\text{m/s}$.</example>
+
+<keypoints>
+- Speed depends on height, not mass
+- <hl>Air resistance</hl> is ignored here
+</keypoints>
+
+<mistake>Using $v = gh$: the square root is missing, so the speed comes out far too large.</mistake>
+
+<compare>
+<card title="Free fall" tone="green">$v = \sqrt{2gh}$, no friction</card>
+<card title="With drag" tone="amber">Lower speed, reaches a terminal velocity</card>
+</compare>
+
+<callout type="tip">Check units: $\sqrt{\text{m/s}^2 \cdot \text{m}} = \text{m/s}$ <badge>units ok</badge></callout>
+
+<quiz><q>If the height is 4 times larger, how does $v$ change?</q><a>It doubles: $v \propto \sqrt{h}$.</a></quiz>
+
+| Height | Speed |
+|---|---|
+| $1\,\text{m}$ | $4.4\,\text{m/s}$ |
+| $10\,\text{m}$ | $14\,\text{m/s}$ |
+
+```python
+v = (2 * 9.8 * 10) ** 0.5  # 14.0
+```
+"#;
 
 #[derive(Debug, Clone)]
 pub struct PopupTurn {
@@ -217,6 +271,14 @@ impl PopupWindow {
                     let prompt = quick_prompt(&q, &context, "", &[], true, &prompt_opts);
                     self.start_turn(prompt, q, false, cx);
                 }
+            }
+            PopupLaunch::Static { title, answer } => {
+                self.badge = SharedString::from(title);
+                self.turns = vec![PopupTurn {
+                    role: "assistant".into(),
+                    content: answer,
+                    error: None,
+                }];
             }
             PopupLaunch::ReopenSession { session_id } => {
                 self.session_id = session_id.clone();

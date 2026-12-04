@@ -723,6 +723,7 @@ pub fn build_mail_context(hit: &MailHit, win: Option<&WindowInfo>) -> SourceCont
         ),
         has_window_image: false,
         session: String::new(),
+        intent_hint: String::new(),
     }
 }
 

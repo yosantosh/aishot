@@ -24,6 +24,12 @@ pub const ACCENT_BLUE: u32 = 0x6ea8fe;
 pub const ACCENT_GREEN: u32 = 0x4ade80;
 pub const ACCENT_AMBER: u32 = 0xfbbf24;
 pub const ACCENT_RED: u32 = 0xf87171;
+/// Formulas, formula cards.
+pub const ACCENT_PURPLE: u32 = 0xc4b5fd;
+/// Examples, analogies.
+pub const ACCENT_TEAL: u32 = 0x5eead4;
+/// Typeset math glyphs: a soft white so formulas read as part of the text.
+pub const MATH_INK: u32 = 0xf4f4f5;
 
 pub const RADIUS_SM: f32 = 8.0;
 pub const RADIUS_MD: f32 = 12.0;
@@ -155,6 +161,8 @@ pub fn tone_accent(tone: Tone) -> Hsla {
         Tone::Green => rgb(ACCENT_GREEN).into(),
         Tone::Amber => rgb(ACCENT_AMBER).into(),
         Tone::Red => rgb(ACCENT_RED).into(),
+        Tone::Purple => rgb(ACCENT_PURPLE).into(),
+        Tone::Teal => rgb(ACCENT_TEAL).into(),
     }
 }
 
@@ -164,6 +172,8 @@ pub fn tone_tint(tone: Tone) -> Hsla {
         Tone::Green => hsla(142.0 / 360.0, 0.69, 0.58, 0.10),
         Tone::Amber => hsla(43.0 / 360.0, 0.96, 0.56, 0.10),
         Tone::Red => hsla(0.0, 0.91, 0.71, 0.10),
+        Tone::Purple => hsla(252.0 / 360.0, 0.95, 0.85, 0.10),
+        Tone::Teal => hsla(171.0 / 360.0, 0.77, 0.64, 0.10),
     }
 }
 
@@ -215,7 +225,15 @@ mod tests {
 
     #[test]
     fn accents_are_readable_on_black() {
-        for accent in [ACCENT_BLUE, ACCENT_GREEN, ACCENT_AMBER, ACCENT_RED] {
+        for accent in [
+            ACCENT_BLUE,
+            ACCENT_GREEN,
+            ACCENT_AMBER,
+            ACCENT_RED,
+            ACCENT_PURPLE,
+            ACCENT_TEAL,
+            MATH_INK,
+        ] {
             assert!(contrast(accent, BG_CANVAS) >= 4.5);
         }
     }

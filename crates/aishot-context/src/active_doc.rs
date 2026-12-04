@@ -945,6 +945,7 @@ pub fn build_doc_source_context(
         text: window.text,
         has_window_image: false,
         session: String::new(),
+        intent_hint: String::new(),
     })
 }
 

@@ -543,6 +543,7 @@ pub fn item_to_source_context(item: &WebContextItem, win: Option<&WindowInfo>) -
         text: parts.join("\n\n"),
         has_window_image: false,
         session: String::new(),
+        intent_hint: String::new(),
     }
 }
 
@@ -582,6 +583,7 @@ pub fn page_to_source_context(page: &WebPageItem, win: Option<&WindowInfo>) -> S
         text: parts.join("\n\n"),
         has_window_image: false,
         session: String::new(),
+        intent_hint: String::new(),
     }
 }
 
